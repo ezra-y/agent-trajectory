@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Trajectory</title>
+<style>
+  :root {
+    --bg: #f6f6f8; --card: #ffffff; --ink: #1b1b20; --muted: #66666f;
+    --line: #e3e3e9; --accent: #4a63c8; --accent-soft: #eef1fb;
+    --err: #b3402f; --ok: #2e7d4f; --warn: #9a6b00;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #131317; --card: #1d1d23; --ink: #ececf2; --muted: #9b9ba7;
+      --line: #2e2e36; --accent: #93a7ef; --accent-soft: #262b3d;
+      --err: #e28074; --ok: #74c694; --warn: #d3a94a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 20px 16px 60px; }
+
+  header { margin-bottom: 14px; }
+  header h1 { font-size: 19px; margin: 0 0 4px; line-height: 1.3; }
+  .meta { color: var(--muted); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 11.5px; }
+  .toggle { margin-left: auto; display: flex; gap: 6px; align-items: center; cursor: pointer; user-select: none; color: var(--ink); }
+
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+  .panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+  #curve-wrap { position: relative; }
+  #curve-tip {
+    position: absolute; pointer-events: none; display: none; z-index: 3;
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    padding: 5px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.12); white-space: nowrap;
+  }
+  #curve-tip b { font-family: var(--mono); font-weight: 600; }
+
+  .turn { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin-bottom: 14px; overflow: hidden; }
+  .turn-head { padding: 12px 16px 10px; border-bottom: 1px solid var(--line); }
+  .turn-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .turn-no { font-family: var(--mono); font-weight: 700; color: var(--accent); font-size: 13px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+  .chip { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 0 8px; line-height: 18px; white-space: nowrap; }
+  .chip.err { color: var(--err); border-color: var(--err); }
+  .user-text { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .user-text.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+  .goal { margin-top: 8px; font-size: 13px; color: var(--accent); }
+  .story { margin-top: 6px; font-size: 13px; color: var(--muted); border-left: 3px solid var(--accent); padding: 2px 0 2px 10px; }
+
+  .ledger { padding: 4px 0; }
+  .row { padding: 5px 16px; display: flex; gap: 9px; align-items: baseline; border-top: 1px solid transparent; }
+  .row.clickable { cursor: pointer; }
+  .row.clickable:hover { background: var(--accent-soft); }
+  .glyph { flex: none; width: 20px; text-align: center; font-size: 12px; opacity: .85; }
+  .row-main { min-width: 0; flex: 1; }
+  .row-line { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+  .tool-name { font-family: var(--mono); font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+  .preview { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; font-family: var(--mono); }
+  .preview.prose { font-family: inherit; }
+  .row.kind-thinking .preview { font-style: italic; }
+  .row.kind-assistant .preview, .row.kind-user_note .preview { color: var(--ink); }
+  .row.kind-user_note { background: var(--accent-soft); border-radius: 8px; }
+  .row.kind-system .preview { color: var(--err); }
+  .row.kind-compaction { color: var(--warn); font-size: 12px; }
+  .rmeta { flex: none; font-size: 11px; color: var(--muted); font-family: var(--mono); display: flex; gap: 7px; align-items: baseline; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 99px; vertical-align: 1px; }
+  .dot.ok { background: var(--ok); } .dot.error { background: var(--err); } .dot.none { background: var(--line); }
+  .why { margin: 1px 16px 4px 45px; font-size: 12.5px; color: var(--accent); }
+  .detail { display: none; margin: 2px 16px 8px 45px; }
+  .detail.open { display: block; }
+  .detail h4 { margin: 6px 0 2px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .detail pre {
+    margin: 0; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line);
+    border-radius: 8px; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+    max-height: 300px; overflow-y: auto;
+  }
+  .learn-only { display: none; }
+  body.learn .learn-only { display: block; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 24px; }
+  footer a { color: var(--accent); }
+</style>
+</head>
+<body>
+<script id="trajectory-data" type="application/json">{"turns":[]}</script>
+<script id="annotations-data" type="application/json">null</script>
+
+<div class="wrap">
+  <header>
+    <h1 id="title">Agent Trajectory</h1>
+    <div class="meta" id="meta"></div>
+  </header>
+  <section class="panel" id="curve-panel">
+    <h2 id="curve-title">Context usage</h2>
+    <div id="curve-wrap"><div id="curve-tip"></div></div>
+  </section>
+  <div id="turns"></div>
+  <footer>Generated by <a href="https://github.com/Ezra-Y/agents_kit" rel="noopener">agent-trajectory</a> · raw log stays on your machine</footer>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const data = JSON.parse(document.getElementById('trajectory-data').textContent);
+  const ann = JSON.parse(document.getElementById('annotations-data').textContent);
+  const annByTurn = new Map((ann && ann.turns || []).map(t => [t.index, t]));
+  const hasAnn = annByTurn.size > 0;
+  if (hasAnn) document.body.classList.add('learn');
+
+  const h = (tag, cls, text) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text != null) el.textContent = text;
+    return el;
+  };
+  const fmtMs = ms => ms == null ? '' : ms < 1000 ? ms + 'ms' : ms < 60000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms / 60000) + 'm' + Math.round(ms % 60000 / 1000) + 's';
+  const fmtTok = n => n == null ? '' : n >= 1000 ? (n / 1000).toFixed(n >= 100000 ? 0 : 1) + 'k' : String(n);
+  const GLYPH = { thinking: '🧠', assistant: '💬', tool: '🔧', user_note: '👤', system: '⚠️', compaction: '♻️', context: '📎' };
+
+  // ---- header ----
+  const sess = data.session || {};
+  document.getElementById('title').textContent = sess.title || 'Agent Trajectory';
+  document.title = (sess.title ? sess.title + ' · ' : '') + 'Agent Trajectory';
+  const meta = document.getElementById('meta');
+  const hostBadge = h('span', 'badge', data.host || 'unknown host');
+  meta.append(hostBadge);
+  const totalCalls = data.turns.reduce((n, t) => n + t.stats.tool_calls, 0);
+  const totalErr = data.turns.reduce((n, t) => n + t.stats.errors, 0);
+  meta.append(h('span', null, data.turns.length + ' turns · ' + totalCalls + ' tool calls' + (totalErr ? ' · ' + totalErr + ' errors' : '')));
+  if (hasAnn) {
+    const label = h('label', 'toggle');
+    const box = document.createElement('input');
+    box.type = 'checkbox'; box.checked = true;
+    box.addEventListener('change', () => document.body.classList.toggle('learn', box.checked));
+    label.append(box, h('span', null, 'Annotations'));
+    meta.append(label);
+  }
+
+  // ---- context curve (single series, step line) ----
+  const points = [];
+  data.turns.forEach(t => t.events.forEach(e => {
+    if (e.context_tokens != null) points.push({ tok: e.context_tokens, turn: t.index, e });
+    if (e.kind === 'compaction') points.push({ compact: true, turn: t.index, e });
+  }));
+  const curvePanel = document.getElementById('curve-panel');
+  const series = points.filter(p => !p.compact);
+  if (series.length < 2) { curvePanel.remove(); } else {
+    const W = 848, H = 120, PAD_L = 44, PAD_R = 8, PAD_T = 8, PAD_B = 18;
+    const maxTok = Math.max(data.context_window || 0, ...series.map(p => p.tok));
+    const x = i => PAD_L + (W - PAD_L - PAD_R) * (i / Math.max(1, points.length - 1));
+    const y = tok => PAD_T + (H - PAD_T - PAD_B) * (1 - tok / maxTok);
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    svg.style.width = '100%'; svg.style.display = 'block';
+    const add = (name, attrs) => {
+      const el = document.createElementNS(svgNS, name);
+      for (const k in attrs) el.setAttribute(k, attrs[k]);
+      svg.append(el); return el;
+    };
+    // y axis: two reference lines with token labels, recessive
+    [maxTok, maxTok / 2].forEach(v => {
+      add('line', { x1: PAD_L, x2: W - PAD_R, y1: y(v), y2: y(v), stroke: 'var(--line)', 'stroke-width': 1 });
+      const lbl = add('text', { x: PAD_L - 6, y: y(v) + 4, 'text-anchor': 'end', 'font-size': 10, fill: 'var(--muted)' });
+      lbl.textContent = fmtTok(Math.round(v));
+    });
+    if (data.context_window) {
+      add('line', { x1: PAD_L, x2: W - PAD_R, y1: y(data.context_window), y2: y(data.context_window), stroke: 'var(--warn)', 'stroke-width': 1, 'stroke-dasharray': '4 3' });
+    }
+    // step path
+    let d = '';
+    points.forEach((p, i) => {
+      if (p.compact) {
+        add('line', { x1: x(i), x2: x(i), y1: PAD_T, y2: H - PAD_B, stroke: 'var(--warn)', 'stroke-width': 1, 'stroke-dasharray': '2 3' });
+        return;
+      }
+      d += (d ? ` H ${x(i).toFixed(1)}` : `M ${x(i).toFixed(1)}`) + ` V ${y(p.tok).toFixed(1)}`;
+      d = d.replace(/^M ([\d.]+) V/, 'M $1 ' + y(p.tok).toFixed(1) + ' V'); // first point: move, no V
+    });
+    add('path', { d, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2, 'stroke-linejoin': 'round' });
+    // turn boundary ticks on x axis (skip a label that would collide)
+    let lastTurn = null, lastLabelX = -Infinity;
+    points.forEach((p, i) => {
+      if (p.turn !== lastTurn) {
+        lastTurn = p.turn;
+        add('line', { x1: x(i), x2: x(i), y1: H - PAD_B, y2: H - PAD_B + 4, stroke: 'var(--muted)', 'stroke-width': 1 });
+        if (x(i) - lastLabelX >= 26) {
+          lastLabelX = x(i);
+          const lbl = add('text', { x: x(i) + 2, y: H - 4, 'font-size': 9.5, fill: 'var(--muted)' });
+          lbl.textContent = '#' + p.turn;
+        }
+      }
+    });
+    // hover: nearest point tooltip + crosshair
+    const cross = add('line', { y1: PAD_T, y2: H - PAD_B, stroke: 'var(--muted)', 'stroke-width': 1, visibility: 'hidden' });
+    const mark = add('circle', { r: 4, fill: 'var(--accent)', stroke: 'var(--card)', 'stroke-width': 2, visibility: 'hidden' });
+    const tip = document.getElementById('curve-tip');
+    svg.addEventListener('mousemove', ev => {
+      const rect = svg.getBoundingClientRect();
+      const px = (ev.clientX - rect.left) / rect.width * W;
+      let best = null, bestDist = Infinity;
+      points.forEach((p, i) => {
+        if (p.compact) return;
+        const dist = Math.abs(x(i) - px);
+        if (dist < bestDist) { bestDist = dist; best = { p, i }; }
+      });
+      if (!best) return;
+      cross.setAttribute('x1', x(best.i)); cross.setAttribute('x2', x(best.i));
+      cross.setAttribute('visibility', 'visible');
+      mark.setAttribute('cx', x(best.i)); mark.setAttribute('cy', y(best.p.tok));
+      mark.setAttribute('visibility', 'visible');
+      const evt = best.p.e;
+      tip.innerHTML = '<b>' + fmtTok(best.p.tok) + '</b> tokens · turn #' + best.p.turn +
+        (evt.tool ? ' · ' + evt.tool.replace(/</g, '&lt;') : '');
+      tip.style.display = 'block';
+      tip.style.left = Math.min(rect.width - tip.offsetWidth - 4, x(best.i) / W * rect.width + 8) + 'px';
+      tip.style.top = (y(best.p.tok) / H * rect.height - 30) + 'px';
+    });
+    svg.addEventListener('mouseleave', () => {
+      tip.style.display = 'none';
+      cross.setAttribute('visibility', 'hidden'); mark.setAttribute('visibility', 'hidden');
+    });
+    document.getElementById('curve-wrap').append(svg);
+    if (data.context_window) {
+      document.getElementById('curve-title').textContent =
+        'Context usage (window: ' + fmtTok(data.context_window) + ')';
+    }
+  }
+
+  // ---- turns ----
+  const root = document.getElementById('turns');
+  data.turns.forEach(turn => {
+    const a = annByTurn.get(turn.index) || {};
+    const card = h('section', 'turn');
+    const head = h('div', 'turn-head');
+    const top = h('div', 'turn-top');
+    top.append(h('span', 'turn-no', '#' + turn.index));
+    const chips = h('div', 'chips');
+    chips.append(h('span', 'chip', turn.stats.tool_calls + ' tools'));
+    if (turn.stats.errors) chips.append(h('span', 'chip err', turn.stats.errors + ' errors'));
+    if (turn.stats.duration_ms) chips.append(h('span', 'chip', fmtMs(turn.stats.duration_ms)));
+    if (turn.stats.context_end) chips.append(h('span', 'chip', 'ctx ' + fmtTok(turn.stats.context_end)));
+    if (turn.subagent_events) chips.append(h('span', 'chip', turn.subagent_events + ' subagent evts'));
+    top.append(chips);
+    head.append(top);
+    const ut = h('div', 'user-text clamp', turn.user_text || '');
+    ut.addEventListener('click', () => ut.classList.toggle('clamp'));
+    head.append(ut);
+    if (a.goal) head.append(h('div', 'goal learn-only', '🎯 ' + a.goal));
+    if (a.story) head.append(h('div', 'story learn-only', a.story));
+    card.append(head);
+
+    const ledger = h('div', 'ledger');
+    turn.events.forEach(e => {
+      const row = h('div', 'row kind-' + e.kind);
+      row.append(h('span', 'glyph', GLYPH[e.kind] || '·'));
+      const main = h('div', 'row-main');
+      const line = h('div', 'row-line');
+      if (e.kind === 'tool') {
+        line.append(h('span', 'tool-name', e.tool || 'tool'));
+        line.append(h('span', 'preview', e.args || ''));
+      } else {
+        line.append(h('span', 'preview prose', (e.text || '').replace(/\s+/g, ' ')));
+      }
+      main.append(line);
+      row.append(main);
+      const rmeta = h('span', 'rmeta');
+      if (e.duration_ms != null) rmeta.append(h('span', null, fmtMs(e.duration_ms)));
+      if (e.kind === 'tool') {
+        const dot = h('span', 'dot ' + (e.status || 'none'));
+        dot.title = e.status || 'no result recorded';
+        rmeta.append(dot);
+      }
+      row.append(rmeta);
+      ledger.append(row);
+
+      const why = (a.whys || {})[e.id];
+      if (why) ledger.append(h('div', 'why learn-only', '↳ ' + why));
+
+      const hasDetail = e.kind === 'tool' || (e.text && e.text.length > 110);
+      if (hasDetail) {
+        row.classList.add('clickable');
+        const detail = h('div', 'detail');
+        if (e.kind === 'tool') {
+          if (e.args) { detail.append(h('h4', null, 'Arguments')); const p = h('pre'); p.textContent = e.args; detail.append(p); }
+          detail.append(h('h4', null, 'Result'));
+          const pr = h('pre'); pr.textContent = e.result != null ? e.result : '(no result recorded)'; detail.append(pr);
+        } else {
+          const p = h('pre'); p.textContent = e.text; detail.append(p);
+        }
+        ledger.append(detail);
+        row.addEventListener('click', () => detail.classList.toggle('open'));
+      }
+    });
+    card.append(ledger);
+    root.append(card);
+  });
+})();
+</script>
+</body>
+</html>
