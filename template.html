@@ -287,7 +287,7 @@
         <span class="search-count" id="search-count"></span>
       </div>
       <select class="tbtn" id="turn-jump" title="Jump to turn"></select>
-      <button class="tbtn" id="collapse-all">Collapse all</button>
+      <button class="tbtn" id="collapse-all" title="展开/收起所有问题全文与全部步骤">全部展开</button>
       <label class="tbtn" id="ann-toggle-wrap" style="display:none"><input type="checkbox" id="ann-toggle" checked>Annotations</label>
       <label class="tbtn" id="follow-wrap" style="display:none"><input type="checkbox" id="follow" checked>Follow</label>
       <button class="tbtn" id="export-html" title="Download self-contained HTML">HTML</button>
@@ -397,6 +397,8 @@ const state = {
   ovZoom: 1,
   ovMode: 'even',
   fullTurns: new Map(),
+  fullUserText: new Map(),
+  allExpanded: false,
 };
 const annByTurn = () => new Map(((ANN && ANN.turns) || []).map(t => [t.index, t]));
 
@@ -466,11 +468,17 @@ function buildTurn(turn) {
   if (turn.subagent_events) chips.append(h('span','chip', turn.subagent_events + ' subagent'));
   top.append(chips); head.append(top);
 
-  const ut = h('div','user-text clamp', turn.user_text || '');
+  const showAllText = !!state.fullUserText.get(turn.index);
+  const ut = h('div','user-text' + (showAllText ? '' : ' clamp'), turn.user_text || '');
   head.append(ut);
   if ((turn.user_text||'').length > 180) {
-    const more = h('button','expand-user','Show full message');
-    more.addEventListener('click', ev => { ev.stopPropagation(); const c = ut.classList.toggle('clamp'); more.textContent = c ? 'Show full message' : 'Collapse message'; });
+    const more = h('button','expand-user', showAllText ? '收起问题 ▴' : '展开完整问题 ▾');
+    more.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const clamped = ut.classList.toggle('clamp');
+      state.fullUserText.set(turn.index, !clamped);
+      more.textContent = clamped ? '展开完整问题 ▾' : '收起问题 ▴';
+    });
     head.append(more);
   }
   if (a.goal) head.append(h('div','goal learn-only','🎯 ' + a.goal));
@@ -675,11 +683,21 @@ function pageScrollTo(top) {
 }
 $('#go-top').addEventListener('click', () => pageScrollTo(0));
 $('#go-bottom').addEventListener('click', () => pageScrollTo(document.body.scrollHeight - window.innerHeight));
-$('#collapse-all').addEventListener('click', () => {
-  const anyOpen = [...document.querySelectorAll('.turn')].some(t => !t.classList.contains('collapsed'));
-  document.querySelectorAll('.turn').forEach(t => { t.classList.toggle('collapsed', anyOpen); state.expandedTurns.set(+t.dataset.turn, !anyOpen); });
-  $('#collapse-all').textContent = anyOpen ? 'Expand all' : 'Collapse all';
-});
+/* The toolbar button is the global twin of the two per-turn controls:
+   「Show full message」on the question and「展开剩余 N 步」on the ledger.
+   Expanding means every question is unclamped and every step is listed. */
+function setExpandAll(expand) {
+  DATA.turns.forEach(t => {
+    state.expandedTurns.set(t.index, true);
+    state.fullTurns.set(t.index, expand);
+    state.fullUserText.set(t.index, expand);
+  });
+  state.allExpanded = expand;
+  renderTurns();
+  applyFilters();
+  $('#collapse-all').textContent = expand ? '全部收起' : '全部展开';
+}
+$('#collapse-all').addEventListener('click', () => setExpandAll(!state.allExpanded));
 document.addEventListener('keydown', ev => {
   if (ev.target.matches('input,textarea,select')) { if (ev.key === 'Escape') ev.target.blur(); return; }
   if (ev.key === '/') { ev.preventDefault(); $('#search').focus(); }
