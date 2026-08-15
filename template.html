@@ -15,7 +15,8 @@
     --c-web:#1F8A70; --c-agent:#96650A; --c-other:#82828c;
     --fs-meta:13px; --fs-mono:13.5px;
     --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-    --shadow:0 6px 24px rgba(20,20,40,.14);
+    --panel-w:min(420px, 92vw);
+  --shadow:0 6px 24px rgba(20,20,40,.14);
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -179,29 +180,24 @@
   .row:hover .askbtn { opacity:1; }
   @media (hover:none) { .askbtn { opacity:1; } }
   .why { margin:2px 16px 6px 82px; font-size:14px; color:var(--accent); }
-  .detail { display:none; margin:2px 16px 10px 82px; }
-  .detail.open { display:block; }
-  .detail h4 { margin:8px 0 3px; font-size:11.5px; color:var(--ink-3); text-transform:uppercase; letter-spacing:.05em; }
-  .detail pre {
-    margin:0; padding:10px 12px; background:var(--surface-2); border:1px solid var(--line); border-radius:8px;
-    font:var(--fs-mono)/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:320px; overflow-y:auto;
-  }
-  @media (max-width:960px) { .why,.detail { margin-left:16px; } }
+  @media (max-width:960px) { .why { margin-left:16px; } }
   .learn-only { display:none; }
   body.learn .learn-only { display:block; }
 
   /* ==== floating nav ==== */
   .float-nav { position:fixed; right:18px; bottom:18px; display:flex; flex-direction:column; gap:8px; z-index:70; transition:right .2s ease; }
-  body.detail-open .float-nav { right:calc(min(var(--panel-w), 92vw) + 16px); }
+  body.panel-open .float-nav { right:calc(var(--panel-w) + 16px); }
   .fbtn {
     width:42px; height:42px; border-radius:999px; background:var(--surface); border:1px solid var(--line);
     box-shadow:0 3px 10px rgba(0,0,0,.14); color:var(--ink-2); font-size:16px; display:flex; align-items:center; justify-content:center;
   }
   .fbtn:hover { color:var(--accent); border-color:var(--accent); }
 
-  /* ==== ask drawer ==== */
+  /* ==== side panels ====
+     Both panels (Ask AI, step details) are the same object: same width, same
+     edge, same chrome, same slide-in. Only their contents differ. */
   .drawer {
-    position:fixed; top:0; right:0; bottom:0; width:min(420px,92vw); z-index:60; background:var(--surface);
+    position:fixed; top:0; right:0; bottom:0; width:var(--panel-w); z-index:60; background:var(--surface);
     border-left:1px solid var(--line); box-shadow:var(--shadow); transform:translateX(105%); transition:transform .2s ease;
     display:flex; flex-direction:column;
   }
@@ -220,20 +216,16 @@
     width:100%; resize:vertical; min-height:56px; border:1px solid var(--line); border-radius:8px;
     background:var(--surface-2); padding:8px 10px; font:14.5px/1.5 inherit; outline:none;
   }
-  .drawer-foot .hint, .hint { font-size:12px; color:var(--ink-3); margin-top:4px; }
-
-    :root { --panel-w:370px; }
-  #detail-drawer { width:min(var(--panel-w),92vw); }
-  /* The panel is always flush to the viewport's right edge (that is what a
-     sidebar is). On wide screens the page reserves that strip and re-centers
-     itself in the remaining width, so nothing is covered and no dead gap
-     opens up beside the panel. */
-  @media (min-width:1240px) {
-    body { transition:padding-right .2s ease; }
-    body.detail-open { padding-right:var(--panel-w); }
-    body.detail-open #detail-drawer { box-shadow:none; border-left:1px solid var(--line); }
+  .drawer-foot .hint, .hint { font-size:12px; color:var(--ink-3); margin-top:6px; }
+  .big-btn {
+    width:100%; padding:12px 0; border-radius:10px; background:var(--accent); color:#fff;
+    font-size:15px; font-weight:600; letter-spacing:.01em; transition:filter .15s, transform .1s;
   }
-  .dmeta { display:flex; flex-wrap:wrap; gap:6px; padding:0 16px 10px; }
+  .big-btn:hover { filter:brightness(1.08); }
+  .big-btn:active { transform:translateY(1px); }
+  .big-btn[disabled] { opacity:.5; }
+
+    .dmeta { display:flex; flex-wrap:wrap; gap:6px; padding:12px 16px 10px; }
   .dbody { flex:1; overflow-y:auto; padding:0 16px 16px; }
   .dbody h4 { margin:12px 0 4px; font-size:11.5px; color:var(--ink-3); text-transform:uppercase; letter-spacing:.05em; }
   .dbody pre {
@@ -337,7 +329,7 @@
 
 <aside class="drawer" id="drawer">
   <div class="drawer-head">
-    <h3>Ask AI</h3>
+    <h3 id="ask-title">Ask AI</h3>
     <button class="tbtn" id="ask-selall">全选</button>
     <button class="tbtn" id="ask-selnone">全不选</button>
     <button class="tbtn" id="ask-clear">清空</button>
@@ -346,10 +338,7 @@
   <div class="drawer-body" id="ask-list"></div>
   <div class="drawer-foot">
     <textarea id="ask-fallback" readonly style="display:none"></textarea>
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <button class="tbtn primary" id="ask-copy-sel">复制所选问题</button>
-      <button class="tbtn" id="ask-run-sel" style="display:none">问所选</button>
-    </div>
+    <button class="big-btn" id="ask-go">一键 Ask AI</button>
     <div class="hint" id="ask-hint" aria-live="polite"></div>
   </div>
 </aside>
@@ -395,7 +384,6 @@ const catColor = cat => `var(--c-${cat})`;
 /* ================= state (survives live re-renders) ================= */
 const state = {
   expandedTurns: new Map(),
-  openDetails: new Set(),
   hiddenCats: new Set(),
   search: '',
   activeTurn: 1,
@@ -556,8 +544,6 @@ function indexEvents() {
   DATA.turns.forEach(t => t.events.forEach(e => evById.set(e.id, { turn: t, e, c: categorize(e) })));
 }
 function openDetail(turn, e, c) {
-  $('#drawer').classList.remove('open');
-  const d = $('#detail-drawer');
   const tag = $('#d-tag');
   if (c) {
     tag.style.display = ''; tag.textContent = c.label;
@@ -585,16 +571,14 @@ function openDetail(turn, e, c) {
     const pt2 = h('pre'); pt2.textContent = e.text; body.append(pt2);
   }
   $('#d-ask').onclick = ev => askAbout(turn, e, c, ev.currentTarget);
-  d.classList.add('open');
-  document.body.classList.add('detail-open');
+  showPanel('#detail-drawer');
   document.querySelectorAll('.row.selected').forEach(r => r.classList.remove('selected'));
   const row = document.getElementById('ev-' + e.id);
   if (row) row.classList.add('selected');
 }
-const closeDetail = () => { $('#detail-drawer').classList.remove('open'); document.body.classList.remove('detail-open'); };
-$('#d-close').addEventListener('click', closeDetail);
+$('#d-close').addEventListener('click', closePanels);
 document.addEventListener('keydown', ev => {
-  if (ev.key === 'Escape') { closeDetail(); $('#drawer').classList.remove('open'); }
+  if (ev.key === 'Escape') closePanels();
 });
 function renderTurns() {
   indexEvents();
@@ -1211,10 +1195,20 @@ function flyToAsk(fromEl) {
     setTimeout(() => { target.style.transform = ''; }, 140);
   }, 560);
 }
-function openDrawer() { $('#drawer').classList.add('open'); renderBasket(); }
+/* Exactly one panel is open at a time; body.panel-open lets floating
+   controls step aside for whichever it is. */
+function showPanel(id) {
+  ['#drawer', '#detail-drawer'].forEach(sel => $(sel).classList.toggle('open', sel === id));
+  document.body.classList.add('panel-open');
+}
+function closePanels() {
+  ['#drawer', '#detail-drawer'].forEach(sel => $(sel).classList.remove('open'));
+  document.body.classList.remove('panel-open');
+}
+function openDrawer() { showPanel('#drawer'); renderBasket(); }
 $('#ask-open').addEventListener('click', openDrawer);
 $('#ask-open').style.transition = 'transform .14s';
-$('#drawer-close').addEventListener('click', () => $('#drawer').classList.remove('open'));
+$('#drawer-close').addEventListener('click', closePanels);
 $('#ask-clear').addEventListener('click', () => { basket = []; saveBasket(); renderBasket(); });
 
 function askAbout(turn, e, c, fromEl) {
@@ -1237,7 +1231,8 @@ function renderBasket() {
     p.style.cssText = 'color:var(--ink-3);font-size:14px'; list.append(p);
   }
   const canAnswer = CFG.live && CFG.ask;
-  $('#ask-run-sel').style.display = canAnswer ? '' : 'none';
+  const go = $('#ask-go');
+  if (!go.disabled) go.textContent = canAnswer ? '一键 Ask AI' : '一键复制所选问题';
   basket.forEach((item, i) => {
     const box = h('div','q-item');
     const cb = document.createElement('input');
@@ -1262,27 +1257,35 @@ function renderBasket() {
   list.scrollTop = list.scrollHeight;
   updateAskBadge();
   const hint = $('#ask-hint');
-  if (!hint.classList.contains('ok')) hint.textContent = canAnswer
-    ? '勾选问题后「复制所选」或「问所选」；回答由本机 ' + (CFG.ask_cli || 'CLI') + ' 生成。'
-    : '勾选问题，点「复制所选问题」，粘贴给你的 AI 即可。';
+  if (!hint.classList.contains('ok')) hint.textContent = basket.length
+    ? (canAnswer
+        ? '勾选要问的条目，点下方按钮由本机 ' + (CFG.ask_cli || 'CLI') + ' 作答。'
+        : '勾选要问的条目，点下方按钮复制，粘贴给你的 AI 即可。')
+    : '在任意一行点「问AI」即可把那一步收集到这里。';
 }
 const selectedItems = () => basket.filter(x => x.sel !== false);
 $('#ask-selall').addEventListener('click', () => { basket.forEach(x => x.sel = true); saveBasket(); renderBasket(); });
 $('#ask-selnone').addEventListener('click', () => { basket.forEach(x => x.sel = false); saveBasket(); renderBasket(); });
-$('#ask-copy-sel').addEventListener('click', () => {
+/* One button, one meaning: get these questions answered. With a local CLI
+   that means asking it; without one it means handing you the text. */
+$('#ask-go').addEventListener('click', async () => {
   const sel = selectedItems();
   if (!sel.length) { askFeedback('还没有勾选任何问题', false); return; }
-  copyText(sel.map(x => x.q).join('\n\n---\n\n'),
-    '已复制 ' + sel.length + ' 个问题，可以发送给 AI 了');
-});
-$('#ask-run-sel').addEventListener('click', () => {
+  if (!(CFG.live && CFG.ask)) {
+    copyText(sel.map(x => x.q).join('\n\n---\n\n'),
+      '已复制 ' + sel.length + ' 个问题，可以发送给 AI 了');
+    return;
+  }
+  const go = $('#ask-go');
+  go.disabled = true; go.textContent = '正在问…';
   const boxes = [...$('#ask-list').children];
-  basket.forEach((item, i) => {
-    if (item.sel === false) return;
+  for (let i = 0; i < basket.length; i++) {
+    if (basket[i].sel === false) continue;
     const a = boxes[i] && boxes[i].querySelector('.a');
     const btn = boxes[i] && boxes[i].querySelector('.q-actions .tbtn');
-    if (a && btn) runAsk(item, a, btn);
-  });
+    if (a && btn) await runAsk(basket[i], a, btn);
+  }
+  go.disabled = false; go.textContent = '一键 Ask AI';
 });
 /* A short answer that is really a login/usage error means the CLI cannot
    answer on this machine — treat it as unavailable and fall back to copy. */
