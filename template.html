@@ -224,6 +224,8 @@
   .big-btn:hover { filter:brightness(1.08); }
   .big-btn:active { transform:translateY(1px); }
   .big-btn[disabled] { opacity:.5; }
+  .foot-row { display:flex; gap:8px; margin-top:8px; }
+  .foot-row .tbtn { flex:1; justify-content:center; text-align:center; }
 
     .dmeta { display:flex; flex-wrap:wrap; gap:6px; padding:12px 16px 10px; }
   .dbody { flex:1; overflow-y:auto; padding:0 16px 16px; }
@@ -339,6 +341,10 @@
   <div class="drawer-foot">
     <textarea id="ask-fallback" readonly style="display:none"></textarea>
     <button class="big-btn" id="ask-go">一键 Ask AI</button>
+    <div class="foot-row">
+      <button class="tbtn" id="ask-copy-sel">一键复制所选</button>
+      <button class="tbtn" id="ask-copy-all">复制全部</button>
+    </div>
     <div class="hint" id="ask-hint" aria-live="polite"></div>
   </div>
 </aside>
@@ -1259,15 +1265,25 @@ function renderBasket() {
   const hint = $('#ask-hint');
   if (!hint.classList.contains('ok')) hint.textContent = basket.length
     ? (canAnswer
-        ? '勾选要问的条目，点下方按钮由本机 ' + (CFG.ask_cli || 'CLI') + ' 作答。'
-        : '勾选要问的条目，点下方按钮复制，粘贴给你的 AI 即可。')
+        ? '勾选后可直接由本机 ' + (CFG.ask_cli || 'CLI') + ' 作答，或复制走给别的 AI。'
+        : '勾选后复制，粘贴给你的 AI 即可（本机无可用 CLI）。')
     : '在任意一行点「问AI」即可把那一步收集到这里。';
 }
 const selectedItems = () => basket.filter(x => x.sel !== false);
 $('#ask-selall').addEventListener('click', () => { basket.forEach(x => x.sel = true); saveBasket(); renderBasket(); });
 $('#ask-selnone').addEventListener('click', () => { basket.forEach(x => x.sel = false); saveBasket(); renderBasket(); });
-/* One button, one meaning: get these questions answered. With a local CLI
-   that means asking it; without one it means handing you the text. */
+const joinQs = items => items.map(x => x.q).join('\n\n---\n\n');
+$('#ask-copy-sel').addEventListener('click', () => {
+  const sel = selectedItems();
+  if (!sel.length) { askFeedback('还没有勾选任何问题', false); return; }
+  copyText(joinQs(sel), '已复制 ' + sel.length + ' 个问题，可以发送给 AI 了');
+});
+$('#ask-copy-all').addEventListener('click', () => {
+  if (!basket.length) { askFeedback('还没有收集任何问题', false); return; }
+  copyText(joinQs(basket), '已复制全部 ' + basket.length + ' 个问题');
+});
+/* The primary action asks; when no local CLI can answer it still delivers
+   the text rather than failing. */
 $('#ask-go').addEventListener('click', async () => {
   const sel = selectedItems();
   if (!sel.length) { askFeedback('还没有勾选任何问题', false); return; }
