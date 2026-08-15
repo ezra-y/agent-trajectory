@@ -4,8 +4,8 @@
 
 **看清你的 AI agent 每一轮到底做了什么——每次调用、每个工具、每个 token。**
 
-`agent-trajectory` 把 agent 的会话日志（Claude Code、Codex，或任何 JSONL
-transcript）变成一个轨迹查看器：逐轮的工具调用流水账（参数、结果、耗时、
+`agent-trajectory` 把 Claude Code 或 Codex 会话日志（其他宿主可先转换成
+`agent-trajectory/v1` JSON）变成一个轨迹查看器：逐轮的工具调用流水账（参数、结果、耗时、
 状态）、可缩放的时间轴、上下文窗口用量曲线，以及可选的**教学档**——由 AI
 给每一步写注解：这一轮想干什么、关键调用为什么走这一步、以及一段包含失败
 和弯路的剧情复述。

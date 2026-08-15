@@ -65,7 +65,9 @@ def read_jsonl(path):
             if not line:
                 continue
             try:
-                yield json.loads(line)
+                value = json.loads(line)
+                if isinstance(value, dict):
+                    yield value
             except json.JSONDecodeError:
                 continue
 
@@ -77,6 +79,31 @@ def compact_json(value, limit):
     except (TypeError, ValueError):
         s = str(value)
     return clip(s, limit)
+
+
+def log_activity(path):
+    """Return (first timestamp, record count) for a sidechain JSONL."""
+    first = None
+    count = 0
+    for event in read_jsonl(path):
+        count += 1
+        if first is None:
+            first = parse_ts(event.get("timestamp"))
+    return first, count
+
+
+def assign_subagent_activity(turns, started, count):
+    """Attribute a child log to the parent turn active when it started."""
+    if not turns or not count:
+        return
+    target = turns[0]
+    if started is not None:
+        for turn in turns:
+            if turn.get("started") is not None and turn["started"] <= started:
+                target = turn
+            else:
+                break
+    target["subagent_events"] += count
 
 
 # ---------------------------------------------------------------- claude ----
@@ -127,16 +154,14 @@ def parse_claude(path):
     session_id = None
     cwd = None
 
-    def close_turn(ts):
+    def close_turn():
         if current is not None:
             current["ended"] = current["events"][-1]["ts"] if current["events"] else current["started"]
-            if ts is not None and current["ended"] is not None:
-                pass
             turns.append(current)
 
     def new_turn(text, ts):
         nonlocal current
-        close_turn(ts)
+        close_turn()
         current = {
             "index": len(turns) + 1,
             "user_text": clip(text, MAX_USER),
@@ -181,6 +206,14 @@ def parse_claude(path):
                 current["subagent_events"] += 1
             continue
 
+        if etype == "system" and e.get("subtype") == "compact_boundary":
+            ensure_turn(ts)
+            current["events"].append({
+                "id": f"t{current['index']}e{len(current['events']) + 1}",
+                "kind": "compaction", "ts": ts, "text": "context compacted",
+            })
+            continue
+
         if etype == "user":
             msg = e.get("message", {})
             content = msg.get("content")
@@ -188,15 +221,24 @@ def parse_claude(path):
             # (skill loads, command output injections, isMeta context) stay inside.
             origin_kind = (e.get("origin") or {}).get("kind")
             is_human = not e.get("isMeta") and origin_kind in (None, "human")
+            if e.get("isCompactSummary"):
+                ensure_turn(ts)
+                if isinstance(content, str):
+                    current["events"].append({
+                        "id": f"t{current['index']}e{len(current['events']) + 1}",
+                        "kind": "context", "ts": ts,
+                        "text": clip(content, MAX_THINKING),
+                    })
+                continue
             if isinstance(content, str):
                 # Slash-command records arrive wrapped in markers: show the
                 # command plus its args as the turn text; command stdout and
                 # bare invocations stay inside the current turn.
                 if content.lstrip().startswith("<local-command-stdout"):
                     is_human = False
-                m = re.match(r"\s*<command-name>(.*?)</command-name>", content, re.S)
+                m = re.match(r"\s*<command-name>(.*?)</command-name>", content, re.DOTALL)
                 if m:
-                    args = re.search(r"<command-args>(.*?)</command-args>", content, re.S)
+                    args = re.search(r"<command-args>(.*?)</command-args>", content, re.DOTALL)
                     arg_text = args.group(1).strip() if args else ""
                     content = (m.group(1).strip() + " " + arg_text).strip()
                     if not arg_text:
@@ -289,7 +331,11 @@ def parse_claude(path):
                 "status": "error",
             })
 
-    close_turn(None)
+    close_turn()
+    subagents = path.parent / path.stem / "subagents"
+    if subagents.is_dir():
+        for child in subagents.glob("*.jsonl"):
+            assign_subagent_activity(turns, *log_activity(child))
     return {
         "host": "claude-code",
         "session": {"id": session_id, "path": str(path), "cwd": cwd, "title": title},
@@ -367,7 +413,7 @@ def parse_codex(path):
         ts = parse_ts(e.get("timestamp"))
 
         if etype == "session_meta":
-            session_id = session_id or payload.get("session_id") or payload.get("id")
+            session_id = session_id or payload.get("id") or payload.get("session_id")
             cwd = cwd or payload.get("cwd")
             continue
 
@@ -422,13 +468,35 @@ def parse_codex(path):
                     if output is None and "tools" in payload:
                         output = compact_json(payload.get("tools"), MAX_RESULT)
                     call["result"] = clip(output, MAX_RESULT)
-                    failed = isinstance(output, str) and re.match(r"Exit code: [1-9]", output)
+                    failed = isinstance(output, str) and re.search(
+                        r"(?m)^(?:Exit code:\s*|Process exited with code\s+)[1-9]\d*\b",
+                        output,
+                    )
                     call["status"] = "error" if failed else "ok"
                     if ts is not None and call["ts"] is not None:
                         call["duration_ms"] = max(0, ts - call["ts"])
             continue
 
     close_turn()
+    if session_id:
+        sessions_root = next((parent for parent in path.parents if parent.name == "sessions"), None)
+        children = (
+            sessions_root.rglob("rollout-*.jsonl")
+            if sessions_root is not None
+            else path.parent.glob("rollout-*.jsonl")
+        )
+        for child in children:
+            if child == path:
+                continue
+            try:
+                with open(child, encoding="utf-8", errors="replace") as f:
+                    meta = json.loads(f.readline())
+            except (OSError, json.JSONDecodeError):
+                continue
+            payload = meta.get("payload") if isinstance(meta, dict) else None
+            if not isinstance(payload, dict) or payload.get("parent_thread_id") != session_id:
+                continue
+            assign_subagent_activity(turns, *log_activity(child))
     return {
         "host": "codex",
         "session": {"id": session_id, "path": str(path), "cwd": cwd, "title": None},
@@ -446,21 +514,29 @@ def finalize(data):
     # the next turn's opening user event. Drop the duplicate note.
     turns = data["turns"]
     for i, turn in enumerate(turns[:-1]):
-        opener = str(turns[i + 1].get("user_text") or "")[:80]
+        opener = str(turns[i + 1].get("user_text") or "")
         turn["events"] = [
             e for e in turn["events"]
-            if not (e.get("kind") == "user_note" and opener and str(e.get("text") or "")[:80] == opener)
+            if not (e.get("kind") == "user_note" and opener and str(e.get("text") or "") == opener)
         ]
     for turn in data["turns"]:
         tools = [e for e in turn["events"] if e.get("kind") == "tool"]
         errors = [e for e in turn["events"] if e.get("status") == "error"]
         contexts = [e["context_tokens"] for e in turn["events"] if e.get("context_tokens")]
         started, ended = turn.get("started"), turn.get("ended")
+        completed = [
+            e["ts"] + (e.get("duration_ms") or 0)
+            for e in turn["events"]
+            if e.get("ts") is not None
+        ]
+        if completed:
+            ended = max([ended] + completed) if ended is not None else max(completed)
+            turn["ended"] = ended
         turn["stats"] = {
             "events": len(turn["events"]),
             "tool_calls": len(tools),
             "errors": len(errors),
-            "duration_ms": (ended - started) if (started and ended) else None,
+            "duration_ms": (ended - started) if started is not None and ended is not None else None,
             "context_end": contexts[-1] if contexts else None,
         }
     data["schema"] = SCHEMA
@@ -502,7 +578,9 @@ def main():
     if args.list:
         for h, paths in (("claude", claude_candidates(args.cwd)), ("codex", codex_candidates(args.cwd))):
             for p in paths[:10]:
-                mtime = datetime.fromtimestamp(p.stat().st_mtime).isoformat(timespec="seconds")
+                mtime = datetime.fromtimestamp(
+                    p.stat().st_mtime, timezone.utc
+                ).astimezone().isoformat(timespec="seconds")
                 print(f"{h}\t{mtime}\t{p}")
         return
 
@@ -518,6 +596,11 @@ def main():
 
     data = parse_claude(path) if host == "claude" else parse_codex(path)
     data = finalize(data)
+    if not data["turns"]:
+        sys.exit(
+            f"No parseable Claude Code or Codex turns found in {path}.\n"
+            "Pass the matching --host, or convert another log to agent-trajectory/v1."
+        )
     out = json.dumps(data, ensure_ascii=False, indent=1)
     if args.output:
         Path(args.output).write_text(out, encoding="utf-8")

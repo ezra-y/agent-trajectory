@@ -255,14 +255,19 @@
 
   /* ==== print / PDF ==== */
   @media print {
+    :root {
+      color-scheme:light;
+      --bg:#fff; --surface:#fff; --surface-2:#f8f8fa;
+      --ink:#17171c; --ink-2:#55555e; --ink-3:#82828c; --line:#e4e4ea;
+      --accent:#5150c4; --accent-soft:#eeeefb;
+      --ok:#237a4b; --err:#b93a2e; --warn:#96650a;
+    }
     body { background:#fff; font-size:13px; }
-    .side,.toolbar,.float-nav,.drawer,.toast,.askbtn,.expand-user,.more-bar { display:none !important; }
+    .side,.toolbar,.overview,.float-nav,.drawer,.toast,.askbtn,.expand-user,.more-bar { display:none !important; }
     .app { display:block; }
     .main { max-width:none; padding:0; }
     .turn { break-inside:avoid-page; content-visibility:visible; }
     .turn.collapsed .turn-body { display:block; }
-    .detail pre { max-height:none; }
-    #ov-scroll { overflow:visible; }
   }
 </style>
 </head>
@@ -345,7 +350,7 @@
 
 <aside class="drawer" id="drawer">
   <div class="drawer-head">
-    <h3 id="ask-title">Ask AI</h3>
+    <h3>Ask AI</h3>
     <button class="tbtn" id="ask-selall">全选</button>
     <button class="tbtn" id="ask-selnone">全不选</button>
     <button class="tbtn" id="ask-clear">清空</button>
@@ -413,6 +418,7 @@ const state = {
   fullTurns: new Map(),
   fullUserText: new Map(),
   allExpanded: false,
+  detailEventId: null,
 };
 const annByTurn = () => new Map(((ANN && ANN.turns) || []).map(t => [t.index, t]));
 
@@ -461,6 +467,7 @@ function renderFilters() {
 }
 
 /* ================= turn ledger ================= */
+const TURN_EVENT_LIMIT = 24;
 const rowSearchText = e => [(e.tool||''),(e.args||''),(e.text||''),(e.result||'')].join(' ').toLowerCase();
 const shortToolName = t => !t ? 'tool' : t.startsWith('mcp__') ? t.split('__').slice(2).join('__') || t : t;
 
@@ -504,19 +511,19 @@ function buildTurn(turn) {
   card.append(head);
 
   const body = h('div','turn-body');
-  const LIMIT = 24;
-  const full = state.fullTurns.get(turn.index) || !!state.q;
-  const shown = full ? turn.events : turn.events.slice(0, LIMIT);
+  const full = state.fullTurns.get(turn.index) || !!state.search.trim();
+  const shown = full ? turn.events : turn.events.slice(0, TURN_EVENT_LIMIT);
   shown.forEach(e => body.append(...buildRow(turn, e, a)));
-  if (turn.events.length > LIMIT) {
-    const rest = turn.events.length - LIMIT;
-    const btn = h('button','more-bar', full ? '收起，只看前 ' + LIMIT + ' 步  ▴' : '展开剩余 ' + rest + ' 步  ▾');
+  if (turn.events.length > TURN_EVENT_LIMIT && !state.search.trim()) {
+    const rest = turn.events.length - TURN_EVENT_LIMIT;
+    const btn = h('button','more-bar', full ? '收起，只看前 ' + TURN_EVENT_LIMIT + ' 步  ▴' : '展开剩余 ' + rest + ' 步  ▾');
     btn.addEventListener('click', ev => {
       ev.stopPropagation();
       state.fullTurns.set(turn.index, !full);
       const fresh = buildTurn(turn);
       card.replaceWith(fresh);
       if (turnObserver) turnObserver.observe(fresh);
+      applyFilters();
     });
     body.append(btn);
   }
@@ -572,6 +579,7 @@ function indexEvents() {
   DATA.turns.forEach(t => t.events.forEach(e => evById.set(e.id, { turn: t, e, c: categorize(e) })));
 }
 function openDetail(turn, e, c) {
+  state.detailEventId = e.id;
   const tag = $('#d-tag');
   if (c) {
     tag.style.display = ''; tag.textContent = c.label;
@@ -618,19 +626,6 @@ function renderTurns() {
 
 /* ================= filters & search ================= */
 function applyFilters() {
-  // A live query must search every event — materialize truncated turns first.
-  if (state.q) {
-    document.querySelectorAll('.turn').forEach(el => {
-      const idx = +el.dataset.turn;
-      const turn = DATA.turns.find(t => t.index === idx);
-      if (turn && turn.events.length > 24 && !state.fullTurns.get(idx)) {
-        state.fullTurns.set(idx, true);
-        const fresh = buildTurn(turn);
-        el.replaceWith(fresh);
-        if (turnObserver) turnObserver.observe(fresh);
-      }
-    });
-  }
   const q = state.search.trim().toLowerCase();
   let hits = 0;
   document.querySelectorAll('#turns .row').forEach(row => {
@@ -645,7 +640,12 @@ function applyFilters() {
   $('#search-count').textContent = q ? hits + ' hits' : '';
   if (q) document.querySelectorAll('.turn.collapsed').forEach(t => t.classList.remove('collapsed'));
 }
-$('#search').addEventListener('input', ev => { state.search = ev.target.value; applyFilters(); });
+$('#search').addEventListener('input', ev => {
+  const hadQuery = !!state.search.trim();
+  state.search = ev.target.value;
+  const hasQuery = !!state.search.trim();
+  if (hadQuery !== hasQuery) renderTurns(); else applyFilters();
+});
 
 /* ================= navigation ================= */
 /* Some embedded panes ignore scrollIntoView entirely (smooth AND auto),
@@ -708,7 +708,6 @@ function setExpandAll(expand) {
   });
   state.allExpanded = expand;
   renderTurns();
-  applyFilters();
   $('#collapse-all').textContent = expand ? '全部收起' : '全部展开';
 }
 $('#collapse-all').addEventListener('click', () => setExpandAll(!state.allExpanded));
@@ -735,15 +734,21 @@ document.addEventListener('keydown', ev => {
 function glideScroll(el, left, ms = 260) {
   const from = el.scrollLeft, delta = left - from, t0 = performance.now();
   if (Math.abs(delta) < 2) { el.scrollLeft = left; return; }
-  let done = false;
+  let done = false, frameSeen = false;
   const tick = now => {
     if (done) return;
+    frameSeen = true;
     const k = Math.min(1, (now - t0) / ms);
     el.scrollLeft = from + delta * (1 - Math.pow(1 - k, 3));
     if (k < 1) requestAnimationFrame(tick); else done = true;
   };
   requestAnimationFrame(tick);
-  setTimeout(() => { if (!done) { done = true; el.scrollLeft = left; } }, 140);
+  setTimeout(() => {
+    if (!frameSeen && !done) { done = true; el.scrollLeft = left; }
+  }, 140);
+  setTimeout(() => {
+    if (!done) { done = true; el.scrollLeft = left; }
+  }, ms + 120);
 }
 let ovIndex = [], ovXOfTurn = new Map(), ovDraw = null, ovCursorX = null;
 let ovMarkById = new Map(), ovHoverId = null, ovFlashIds = [], ovNavHover = -1;
@@ -1173,7 +1178,8 @@ function refreshAnnUI() {
 $('#ann-toggle').addEventListener('change', refreshAnnUI);
 
 /* ================= ask AI ================= */
-const basketKey = 'agent-trajectory-ask';
+const basketSession = (DATA.session && (DATA.session.id || DATA.session.path)) || 'unknown';
+const basketKey = 'agent-trajectory-ask:' + basketSession;
 let basket = [];
 try { basket = JSON.parse(localStorage.getItem(basketKey) || '[]'); } catch {}
 const saveBasket = () => { try { localStorage.setItem(basketKey, JSON.stringify(basket.slice(-50))); } catch {} };
@@ -1244,6 +1250,7 @@ function showPanel(id) {
 function closePanels() {
   ['#drawer', '#detail-drawer'].forEach(sel => $(sel).classList.remove('open'));
   document.body.classList.remove('panel-open');
+  state.detailEventId = null;
 }
 function openDrawer() { showPanel('#drawer'); renderBasket(); }
 $('#ask-open').addEventListener('click', openDrawer);
@@ -1340,7 +1347,9 @@ $('#ask-go').addEventListener('click', async () => {
 /* A short answer that is really a login/usage error means the CLI cannot
    answer on this machine — treat it as unavailable and fall back to copy. */
 const looksLikeCliFailure = text =>
-  text.trim().length < 220 && /not logged in|please run \/login|log in|api key|usage limit|error:|command not found/i.test(text);
+  /\(ask (?:error|timed out|exited with code [1-9])/i.test(text)
+  || (text.trim().length < 220
+      && /not logged in|please run \/login|log in|api key|usage limit|error:|command not found/i.test(text));
 async function runAsk(item, aEl, btn) {
   if (!(CFG.live && CFG.ask)) {
     copyText(item.q, '复制成功，可以发送给 AI 了');
@@ -1382,6 +1391,7 @@ $('#export-html').addEventListener('click', () => {
 
 /* ================= live updates ================= */
 function renderAll() { renderHeader(); renderNav(); renderFilters(); renderOverview(); renderTurns(); refreshAnnUI(); updateAskBadge(); }
+let followingUpdate = false;
 function blinkLive() {
   const dot = document.querySelector('.live-dot');
   if (!dot) return;
@@ -1390,17 +1400,45 @@ function blinkLive() {
 }
 function patchUpdate(newData, newAnn) {
   blinkLive();
-  const old = DATA; DATA = newData; if (newAnn !== undefined) ANN = newAnn;
+  const old = DATA;
+  const annChanged = newAnn !== undefined && JSON.stringify(ANN) !== JSON.stringify(newAnn);
+  DATA = newData;
+  if (newAnn !== undefined) ANN = newAnn;
+  if (state.allExpanded) {
+    DATA.turns.forEach((t, i) => {
+      if (old.turns[i]) return;
+      state.expandedTurns.set(t.index, true);
+      state.fullTurns.set(t.index, true);
+      state.fullUserText.set(t.index, true);
+    });
+  }
   renderHeader(); renderNav(); renderFilters(); renderOverview();
-  const root = $('#turns');
-  DATA.turns.forEach((t, i) => {
-    const prev = old.turns[i];
-    const node = root.children[i];
-    if (!node) { root.append(buildTurn(t)); return; }
-    if (!prev || prev.events.length !== t.events.length) root.replaceChild(buildTurn(t), node);
-  });
-  applyFilters(); observeTurns(); refreshAnnUI();
-  if (state.follow) pageScrollTo(document.body.scrollHeight - window.innerHeight);
+  if (annChanged) {
+    renderTurns();
+  } else {
+    const root = $('#turns');
+    DATA.turns.forEach((t, i) => {
+      const prev = old.turns[i];
+      const node = root.children[i];
+      if (!node) { root.append(buildTurn(t)); return; }
+      if (!prev || JSON.stringify(prev) !== JSON.stringify(t))
+        root.replaceChild(buildTurn(t), node);
+    });
+    while (root.children.length > DATA.turns.length) root.lastElementChild.remove();
+    indexEvents();
+    applyFilters();
+    observeTurns();
+  }
+  refreshAnnUI();
+  if ($('#detail-drawer').classList.contains('open') && state.detailEventId) {
+    const ref = evById.get(state.detailEventId);
+    if (ref) openDetail(ref.turn, ref.e, ref.c); else closePanels();
+  }
+  if (state.follow) {
+    followingUpdate = true;
+    pageScrollTo(document.body.scrollHeight - window.innerHeight);
+    setTimeout(() => { followingUpdate = false; }, 400);
+  }
 }
 async function pollLoop() {
   let mtime = CFG.mtime || 0;
@@ -1422,12 +1460,40 @@ if (CFG.live) {
   $('#follow').addEventListener('change', ev => { state.follow = ev.target.checked; });
   window.addEventListener('scroll', () => {
     const nearBottom = window.scrollY + window.innerHeight > document.body.scrollHeight - 300;
-    if (!nearBottom && state.follow) { state.follow = false; $('#follow').checked = false; }
+    if (!nearBottom && state.follow && !followingUpdate) {
+      state.follow = false; $('#follow').checked = false;
+    }
   }, { passive:true });
   pollLoop();
 }
 
-window.addEventListener('beforeprint', () => document.querySelectorAll('.turn').forEach(t => t.classList.remove('collapsed')));
+let prePrintState = null;
+window.addEventListener('beforeprint', () => {
+  if (prePrintState) return;
+  prePrintState = {
+    expandedTurns:new Map(state.expandedTurns),
+    fullTurns:new Map(state.fullTurns),
+    fullUserText:new Map(state.fullUserText),
+    hiddenCats:new Set(state.hiddenCats),
+    search:state.search,
+    allExpanded:state.allExpanded,
+  };
+  state.search = '';
+  state.hiddenCats = new Set();
+  DATA.turns.forEach(t => {
+    state.expandedTurns.set(t.index, true);
+    state.fullTurns.set(t.index, true);
+    state.fullUserText.set(t.index, true);
+  });
+  renderTurns();
+});
+window.addEventListener('afterprint', () => {
+  if (!prePrintState) return;
+  Object.assign(state, prePrintState);
+  prePrintState = null;
+  renderTurns();
+  $('#collapse-all').textContent = state.allExpanded ? '全部收起' : '全部展开';
+});
 renderAll();
 /* Follow governs events that arrive while you watch, not page load — a
    refresh at the top must stay at the top. */

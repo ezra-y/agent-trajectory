@@ -20,9 +20,18 @@ def embed(html, element_id, payload):
     marker = f'<script id="{element_id}" type="application/json">'
     start = html.index(marker) + len(marker)
     end = html.index("</script>", start)
-    # "</" inside a script element would end it early; escape the slash.
-    body = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    # HTML parses script bodies before JSON. Escaping every "<" also covers
+    # closing tags and legacy comment/script states such as "<!--<script>".
+    body = json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
     return html[:start] + body + html[end:]
+
+
+def build_html(data, annotations=None, live_config=None, template=TEMPLATE):
+    """Build every static, live, and exported viewer through one code path."""
+    html = Path(template).read_text(encoding="utf-8")
+    html = embed(html, "trajectory-data", data)
+    html = embed(html, "annotations-data", annotations)
+    return embed(html, "live-config", live_config or {"live": False})
 
 
 def main():
@@ -33,14 +42,12 @@ def main():
     ap.add_argument("-o", "--output", required=True)
     args = ap.parse_args()
 
-    html = Path(args.template).read_text(encoding="utf-8")
     data = json.loads(Path(args.data).read_text(encoding="utf-8"))
-    html = embed(html, "trajectory-data", data)
     ann = None
     if args.annotations:
         ann = json.loads(Path(args.annotations).read_text(encoding="utf-8"))
         warn_unmatched_whys(data, ann)
-    html = embed(html, "annotations-data", ann)
+    html = build_html(data, ann, template=args.template)
     Path(args.output).write_text(html, encoding="utf-8")
     print(args.output)
 

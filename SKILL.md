@@ -1,6 +1,6 @@
 ---
 name: agent-trajectory
-description: Turn an agent session log (Claude Code, Codex, or any JSONL transcript) into a trajectory viewer — per-turn ledger of every tool call, zoomable timeline with context-usage curve, live-updating local server, in-page Ask-AI, HTML/PDF export, and an optional "learn" tier where the agent annotates each step with goals, whys, and a per-turn storyline for people studying how agents work.
+description: Turn a Claude Code or Codex session log (or normalized agent-trajectory/v1 JSON from another host) into a trajectory viewer — per-turn ledger of every tool call, zoomable timeline with context-usage curve, live-updating local server, in-page Ask-AI, HTML/PDF export, and an optional "learn" tier where the agent annotates each step with goals, whys, and a per-turn storyline for people studying how agents work.
 ---
 
 # Agent Trajectory
@@ -41,7 +41,7 @@ python3 <skill-dir>/serve.py [--session <path>] [--annotations <tmp>/annotations
   Claude Code and Codex). Same `--session` / `--host` overrides as the parser.
 - The in-page **Ask AI** drawer answers questions through a local CLI —
   autodetected `claude -p` or `codex exec`, or `$AGENT_TRAJECTORY_ASK_CMD`
-  (a shell template where `{q}` is the shell-quoted question). If none is
+  (an argv-style command template where `{q}` becomes one argument). If none is
   available the page falls back to copy-to-clipboard; mention that.
 - For the learn tier, write the annotations file (contract below) and pass
   `--annotations` — the server re-reads it on change, so annotations can be

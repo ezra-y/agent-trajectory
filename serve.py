@@ -13,8 +13,8 @@ Endpoints (all bound to 127.0.0.1 only):
 
 Ask-AI runs a CLI already installed on this machine — `claude -p` or
 `codex exec` — so answers never require an API key of their own. Override with
-$AGENT_TRAJECTORY_ASK_CMD (a shell template, `{q}` is replaced by the shell-
-quoted question), e.g.:  AGENT_TRAJECTORY_ASK_CMD='ollama run llama3 {q}'
+$AGENT_TRAJECTORY_ASK_CMD (an argv-style command template; `{q}` becomes one
+argument), e.g.:  AGENT_TRAJECTORY_ASK_CMD='ollama run llama3 {q}'
 
 Zero dependencies: stdlib only, same as the parser.
 """
@@ -26,6 +26,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import threading
 import webbrowser
@@ -33,9 +34,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import parse_trajectory as pt
-from render import embed
+from render import build_html
 
-HERE = Path(__file__).parent
 ASK_TIMEOUT = 240
 
 
@@ -43,7 +43,10 @@ def detect_ask_cmd():
     """Return (argv-template builder, display name) or (None, None)."""
     custom = os.environ.get("AGENT_TRAJECTORY_ASK_CMD")
     if custom:
-        return (lambda q: ["/bin/sh", "-c", custom.replace("{q}", shlex.quote(q))]), custom.split()[0]
+        argv = shlex.split(custom)
+        if not argv or not any("{q}" in part for part in argv):
+            return None, None
+        return (lambda q: [part.replace("{q}", q) for part in argv]), argv[0]
     if shutil.which("claude"):
         return (lambda q: ["claude", "-p", q]), "claude"
     if shutil.which("codex"):
@@ -59,21 +62,26 @@ class State:
         self.session_path = Path(session_path)
         self.ann_path = Path(ann_path) if ann_path else None
         self.lock = threading.Lock()
-        self.mtime = 0
+        self.source_stamp = None
+        self.revision = 0
         self.data = None
         self.annotations = None
 
-    def current_mtime(self):
-        m = int(self.session_path.stat().st_mtime * 1000)
-        if self.ann_path and self.ann_path.is_file():
-            m = max(m, int(self.ann_path.stat().st_mtime * 1000))
-        return m
+    def current_stamp(self):
+        session = self.session_path.stat()
+        ann = self.ann_path.stat() if self.ann_path and self.ann_path.is_file() else None
+        return (
+            session.st_mtime_ns,
+            session.st_size,
+            None if ann is None else ann.st_mtime_ns,
+            None if ann is None else ann.st_size,
+        )
 
     def snapshot(self):
         """Re-parse only when a source file changed."""
         with self.lock:
-            m = self.current_mtime()
-            if m != self.mtime or self.data is None:
+            stamp = self.current_stamp()
+            if stamp != self.source_stamp or self.data is None:
                 parse = pt.parse_claude if self.host == "claude" else pt.parse_codex
                 self.data = pt.finalize(parse(self.session_path))
                 self.annotations = None
@@ -82,17 +90,21 @@ class State:
                         self.annotations = json.loads(self.ann_path.read_text(encoding="utf-8"))
                     except (OSError, json.JSONDecodeError):
                         self.annotations = None
-                self.mtime = m
-            return self.mtime, self.data, self.annotations
+                self.source_stamp = stamp
+                self.revision += 1
+            return self.revision, self.data, self.annotations
+
+    def ask_cwd(self):
+        """Use the recorded project directory, with a safe local fallback."""
+        _, data, _ = self.snapshot()
+        cwd = (data.get("session") or {}).get("cwd")
+        project = Path(cwd).expanduser() if cwd else None
+        return project if project and project.is_dir() else self.session_path.parent
 
 
 def build_page(state, live_cfg):
-    html = (HERE / "template.html").read_text(encoding="utf-8")
     mtime, data, ann = state.snapshot()
-    html = embed(html, "trajectory-data", data)
-    html = embed(html, "annotations-data", ann)
-    html = embed(html, "live-config", {**live_cfg, "mtime": mtime})
-    return html
+    return build_html(data, ann, {**live_cfg, "mtime": mtime})
 
 
 def make_handler(state, ask_builder, ask_name):
@@ -102,7 +114,7 @@ def make_handler(state, ask_builder, ask_name):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt, *args):  # quiet: one line, no per-poll spam
-            if "/api/trajectory" not in (args[0] if args else ""):
+            if "/api/trajectory" not in (str(args[0]) if args else ""):
                 super().log_message(fmt, *args)
 
         def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
@@ -110,10 +122,21 @@ def make_handler(state, ask_builder, ask_name):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(payload)))
+            if code >= 400:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(payload)
+
+        def _same_origin(self):
+            port = self.server.server_address[1]
+            allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+            if self.headers.get("Host") not in allowed_hosts:
+                return False
+            origin = self.headers.get("Origin")
+            return origin is None or origin in {f"http://{host}" for host in allowed_hosts}
 
         def do_GET(self):
             path, _, query = self.path.partition("?")
@@ -123,16 +146,14 @@ def make_handler(state, ask_builder, ask_name):
             elif path == "/api/trajectory":
                 params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
                 known = int(params.get("mtime", 0) or 0)
-                if state.current_mtime() == known:
+                mtime, data, ann = state.snapshot()
+                if mtime == known:
                     self._send(200, {"unchanged": True})
                 else:
-                    mtime, data, ann = state.snapshot()
                     self._send(200, {"mtime": mtime, "data": data, "annotations": ann})
             elif path == "/export":
-                html = (HERE / "template.html").read_text(encoding="utf-8")
                 _, data, ann = state.snapshot()
-                html = embed(html, "trajectory-data", data)
-                html = embed(html, "annotations-data", ann)
+                html = build_html(data, ann)
                 self._send(200, html.encode(), "text/html; charset=utf-8",
                            {"Content-Disposition": 'attachment; filename="agent-trajectory.html"'})
             else:
@@ -145,10 +166,22 @@ def make_handler(state, ask_builder, ask_name):
             if ask_builder is None:
                 self._send(503, {"error": "no AI CLI found (claude/codex) and no AGENT_TRAJECTORY_ASK_CMD"})
                 return
-            length = int(self.headers.get("Content-Length") or 0)
+            if not self._same_origin():
+                self._send(403, {"error": "cross-origin request rejected"})
+                return
+            if self.headers.get_content_type() != "application/json":
+                self._send(415, {"error": "application/json required"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > 64 * 1024:
+                self._send(413, {"error": "request body too large"})
+                return
             try:
                 question = json.loads(self.rfile.read(length)).get("question", "").strip()
-            except (json.JSONDecodeError, ValueError):
+            except (AttributeError, json.JSONDecodeError, ValueError):
                 question = ""
             if not question or len(question) > 8000:
                 self._send(400, {"error": "bad question"})
@@ -161,21 +194,52 @@ def make_handler(state, ask_builder, ask_name):
             def chunk(b):
                 self.wfile.write(f"{len(b):x}\r\n".encode() + b + b"\r\n")
 
+            proc = None
+            timed_out = threading.Event()
+
+            def stop_process():
+                if proc is None or proc.poll() is not None:
+                    return
+                timed_out.set()
+                try:
+                    if os.name == "posix":
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    else:
+                        proc.kill()
+                except ProcessLookupError:
+                    pass
+
             try:
                 proc = subprocess.Popen(
                     ask_builder(question), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    cwd=str(state.session_path.parent),
+                    cwd=str(state.ask_cwd()), start_new_session=(os.name == "posix"),
                 )
+                timer = threading.Timer(ASK_TIMEOUT, stop_process)
+                timer.start()
                 try:
                     for line in iter(proc.stdout.readline, b""):
                         chunk(line)
-                    proc.wait(timeout=ASK_TIMEOUT)
+                    proc.wait()
+                    if timed_out.is_set():
+                        chunk(f"\n(ask timed out after {ASK_TIMEOUT}s)\n".encode())
+                    elif proc.returncode:
+                        chunk(f"\n(ask exited with code {proc.returncode})\n".encode())
                 finally:
+                    timer.cancel()
                     if proc.poll() is None:
-                        proc.kill()
-            except (OSError, subprocess.TimeoutExpired) as err:
-                chunk(f"\n(ask error: {err})\n".encode())
-            self.wfile.write(b"0\r\n\r\n")
+                        stop_process()
+                        proc.wait()
+                    if proc.stdout is not None:
+                        proc.stdout.close()
+            except OSError as err:
+                try:
+                    chunk(f"\n(ask error: {err})\n".encode())
+                except OSError:
+                    pass
+            try:
+                self.wfile.write(b"0\r\n\r\n")
+            except OSError:
+                pass
 
     return Handler
 

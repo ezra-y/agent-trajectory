@@ -4,8 +4,9 @@ English | [中文](README.zh.md)
 
 **See what your AI agent actually did — turn by turn, tool by tool, token by token.**
 
-`agent-trajectory` turns an agent session log (Claude Code, Codex, or any JSONL
-transcript) into a trajectory viewer: a per-turn ledger of every tool call with
+`agent-trajectory` turns a Claude Code or Codex session log (or normalized
+`agent-trajectory/v1` JSON from another host) into a trajectory viewer: a
+per-turn ledger of every tool call with
 its arguments, result, duration and status; a zoomable timeline with a
 context-window usage curve; and an optional **learn tier** where an AI annotates
 every step — what the turn set out to do, why each pivotal call was made, and a
