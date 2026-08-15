@@ -34,13 +34,26 @@ def main():
     args = ap.parse_args()
 
     html = Path(args.template).read_text(encoding="utf-8")
-    html = embed(html, "trajectory-data", json.loads(Path(args.data).read_text(encoding="utf-8")))
+    data = json.loads(Path(args.data).read_text(encoding="utf-8"))
+    html = embed(html, "trajectory-data", data)
     ann = None
     if args.annotations:
         ann = json.loads(Path(args.annotations).read_text(encoding="utf-8"))
+        warn_unmatched_whys(data, ann)
     html = embed(html, "annotations-data", ann)
     Path(args.output).write_text(html, encoding="utf-8")
     print(args.output)
+
+
+def warn_unmatched_whys(data, ann):
+    """A why keyed to a nonexistent event id would vanish silently — warn."""
+    import sys
+    valid = {e["id"] for turn in data.get("turns", []) for e in turn.get("events", [])}
+    for turn in (ann or {}).get("turns", []):
+        for event_id in (turn.get("whys") or {}):
+            if event_id not in valid:
+                print(f"warning: annotation why '{event_id}' matches no event; "
+                      "it will not be shown", file=sys.stderr)
 
 
 if __name__ == "__main__":

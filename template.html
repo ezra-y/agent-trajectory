@@ -148,6 +148,7 @@
   .row { padding:7px 16px; display:flex; gap:10px; align-items:baseline; scroll-margin-top:76px; }
   .row.clickable:hover { background:var(--accent-soft); cursor:pointer; }
   .row.flash { animation:flash 1.6s; }
+  .row.selected { background:var(--accent-soft); box-shadow:inset 3px 0 0 var(--accent); }
   @keyframes flash { 0%,60% { background:var(--accent-soft); box-shadow:inset 3px 0 0 var(--accent);} }
   .tag {
     flex:none; font-size:11.5px; font-weight:700; letter-spacing:.02em; border-radius:6px;
@@ -213,6 +214,14 @@
   }
   .drawer-foot .hint, .hint { font-size:12px; color:var(--ink-3); margin-top:4px; }
 
+  #detail-drawer { width:min(500px,94vw); }
+  .dmeta { display:flex; flex-wrap:wrap; gap:6px; padding:0 16px 10px; }
+  .dbody { flex:1; overflow-y:auto; padding:0 16px 16px; }
+  .dbody h4 { margin:12px 0 4px; font-size:11.5px; color:var(--ink-3); text-transform:uppercase; letter-spacing:.05em; }
+  .dbody pre {
+    margin:0; padding:10px 12px; background:var(--surface-2); border:1px solid var(--line); border-radius:8px;
+    font:var(--fs-mono)/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:44vh; overflow-y:auto;
+  }
   .toast {
     position:fixed; left:50%; bottom:26px; transform:translateX(-50%); z-index:70; background:var(--ink); color:var(--bg);
     border-radius:999px; padding:8px 18px; font-size:14px; opacity:0; pointer-events:none; transition:opacity .2s;
@@ -312,6 +321,16 @@
       <span class="hint" id="ask-hint"></span>
     </div>
   </div>
+</aside>
+<aside class="drawer" id="detail-drawer">
+  <div class="drawer-head">
+    <span class="tag" id="d-tag" style="display:none"></span>
+    <h3 id="d-title">Step</h3>
+    <button class="tbtn" id="d-ask">问AI</button>
+    <button class="tbtn" id="d-close">✕</button>
+  </div>
+  <div class="dmeta" id="d-meta"></div>
+  <div class="dbody" id="d-body"></div>
 </aside>
 <div class="toast" id="toast"></div>
 
@@ -484,26 +503,62 @@ function buildRow(turn, e, a) {
   const why = (a.whys || {})[e.id];
   if (why) out.push(h('div','why learn-only','↳ ' + why));
 
-  if (e.kind === 'tool' || (e.text && e.text.length > 120)) {
+  if (e.kind !== 'compaction') {
     row.classList.add('clickable');
-    const detail = h('div','detail');
-    if (state.openDetails.has(e.id)) detail.classList.add('open');
-    if (e.kind === 'tool') {
-      if (e.args) { detail.append(h('h4',null,'Arguments')); const p = h('pre'); p.textContent = e.args; detail.append(p); }
-      detail.append(h('h4',null,'Result'));
-      const pr = h('pre'); pr.textContent = e.result != null ? e.result : '(no result recorded)'; detail.append(pr);
-    } else {
-      const p = h('pre'); p.textContent = e.text; detail.append(p);
-    }
-    out.push(detail);
-    row.addEventListener('click', () => {
-      const open = detail.classList.toggle('open');
-      open ? state.openDetails.add(e.id) : state.openDetails.delete(e.id);
-    });
+    // Details open in the side panel (DSH-style), and the overview strip
+    // scrolls to this event — clicking either surface drives the other.
+    row.addEventListener('click', () => { openDetail(turn, e, c); revealMark(e.id); });
   }
   return out;
 }
+
+/* ================= detail side panel ================= */
+let evById = new Map();   // event id -> { turn, e, c }
+function indexEvents() {
+  evById = new Map();
+  DATA.turns.forEach(t => t.events.forEach(e => evById.set(e.id, { turn: t, e, c: categorize(e) })));
+}
+function openDetail(turn, e, c) {
+  $('#drawer').classList.remove('open');
+  const d = $('#detail-drawer');
+  const tag = $('#d-tag');
+  if (c) {
+    tag.style.display = ''; tag.textContent = c.label;
+    tag.className = c.cat === 'other' ? 'tag ghost' : 'tag';
+    tag.style.background = c.cat === 'other' ? '' : catColor(c.cat);
+  } else { tag.style.display = ''; tag.className = 'tag ghost'; tag.textContent = e.kind; tag.style.background = ''; }
+  $('#d-title').textContent = e.kind === 'tool' ? shortToolName(e.tool) : ({thinking:'Thinking', assistant:'Assistant reply', user_note:'Your message', context:'Injected context', system:'System'}[e.kind] || e.kind);
+  const meta = $('#d-meta'); meta.textContent = '';
+  meta.append(h('span','chip','turn #' + turn.index));
+  if (e.duration_ms != null) meta.append(h('span','chip', fmtMs(e.duration_ms)));
+  if (e.status) { const s = h('span','chip' + (e.status === 'error' ? ' err' : ''), e.status); meta.append(s); }
+  if (e.context_tokens) meta.append(h('span','chip','ctx ' + fmtTok(e.context_tokens)));
+  if (e.ts) meta.append(h('span','chip', fmtClock(e.ts)));
+  const body = $('#d-body'); body.textContent = '';
+  const why = (annByTurn().get(turn.index) || {}).whys?.[e.id];
+  if (why && document.body.classList.contains('learn')) {
+    const w = h('div','why','↳ ' + why); w.style.margin = '10px 0 0'; body.append(w);
+  }
+  if (e.kind === 'tool') {
+    if (e.args) { body.append(h('h4',null,'Arguments')); const pa = h('pre'); pa.textContent = e.args; body.append(pa); }
+    body.append(h('h4',null,'Result'));
+    const pr = h('pre'); pr.textContent = e.result != null ? e.result : '(no result recorded)'; body.append(pr);
+  } else if (e.text) {
+    body.append(h('h4',null,'Content'));
+    const pt2 = h('pre'); pt2.textContent = e.text; body.append(pt2);
+  }
+  $('#d-ask').onclick = ev => askAbout(turn, e, c, ev.currentTarget);
+  d.classList.add('open');
+  document.querySelectorAll('.row.selected').forEach(r => r.classList.remove('selected'));
+  const row = document.getElementById('ev-' + e.id);
+  if (row) row.classList.add('selected');
+}
+$('#d-close').addEventListener('click', () => $('#detail-drawer').classList.remove('open'));
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape') { $('#detail-drawer').classList.remove('open'); $('#drawer').classList.remove('open'); }
+});
 function renderTurns() {
+  indexEvents();
   const root = $('#turns'); root.textContent = '';
   DATA.turns.forEach(t => root.append(buildTurn(t)));
   applyFilters();
@@ -519,12 +574,8 @@ function applyFilters() {
     const searchMiss = q !== '' && !(row.dataset.search || '').includes(q);
     const hide = catHidden || searchMiss;
     row.style.display = hide ? 'none' : '';
-    // companion .why / .detail elements follow their row
-    let sib = row.nextElementSibling;
-    while (sib && (sib.classList.contains('why') || sib.classList.contains('detail'))) {
-      sib.style.display = hide ? 'none' : '';
-      sib = sib.nextElementSibling;
-    }
+    const sib = row.nextElementSibling;
+    if (sib && sib.classList.contains('why')) sib.style.display = hide ? 'none' : '';
     if (q !== '' && !hide) hits++;
   });
   $('#search-count').textContent = q ? hits + ' hits' : '';
@@ -539,13 +590,14 @@ function jumpToTurn(i) {
   el.classList.remove('collapsed'); state.expandedTurns.set(i, true);
   el.scrollIntoView({ behavior:'smooth', block:'start' });
 }
-function jumpToEvent(id) {
+function jumpToEvent(id, openPanel = true) {
   const row = document.getElementById('ev-' + id);
   if (!row) return;
   const turn = row.closest('.turn');
   if (turn) { turn.classList.remove('collapsed'); state.expandedTurns.set(+turn.dataset.turn, true); }
   row.scrollIntoView({ behavior:'smooth', block:'center' });
   row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash');
+  if (openPanel) { const ref = evById.get(id); if (ref) openDetail(ref.turn, ref.e, ref.c); }
 }
 let turnObserver = null;
 function observeTurns() {
@@ -585,7 +637,24 @@ document.addEventListener('keydown', ev => {
    viewport-sized sticky <canvas>; each frame draws only the visible window.
    (A single giant SVG/canvas layer wedges compositors and screenshot
    pipelines — virtualization avoids that class of bug entirely.) */
+/* Some embedded panes ignore scrollTo({behavior:'smooth'}) AND never fire
+   requestAnimationFrame. Animate when frames exist; otherwise a timeout
+   forces the destination — landing correctly beats landing smoothly. */
+function glideScroll(el, left, ms = 260) {
+  const from = el.scrollLeft, delta = left - from, t0 = performance.now();
+  if (Math.abs(delta) < 2) { el.scrollLeft = left; return; }
+  let done = false;
+  const tick = now => {
+    if (done) return;
+    const k = Math.min(1, (now - t0) / ms);
+    el.scrollLeft = from + delta * (1 - Math.pow(1 - k, 3));
+    if (k < 1) requestAnimationFrame(tick); else done = true;
+  };
+  requestAnimationFrame(tick);
+  setTimeout(() => { if (!done) { done = true; el.scrollLeft = left; } }, 140);
+}
 let ovIndex = [], ovXOfTurn = new Map(), ovDraw = null, ovCursorX = null;
+let ovMarkById = new Map(), ovHoverId = null, ovFlashId = null;
 const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#888';
 const KIND_GLYPH_LEGEND = [
   ['think / reply', '--ink-3'], ['your message', '--accent'], ['compaction ⟲', '--warn'],
@@ -612,7 +681,7 @@ function renderOvLegend(counts) {
 }
 function renderOverview() {
   const wrap = $('#ov-scroll'); const keepScroll = wrap.scrollLeft;
-  wrap.textContent = ''; ovIndex = []; ovXOfTurn = new Map(); ovDraw = null;
+  wrap.textContent = ''; ovIndex = []; ovXOfTurn = new Map(); ovDraw = null; ovMarkById = new Map();
   const events = [];
   DATA.turns.forEach(t => t.events.forEach(e => events.push({ t, e })));
   if (events.length < 2) { $('#overview').style.display = 'none'; return; }
@@ -686,9 +755,16 @@ function renderOverview() {
     let w, y, hh, cat = null, op;
     if (mode === 'even') {
       w = Math.max(2.5, stepW * 0.72);
-      if (c) { cat = c.cat; y = TOP; hh = LANE_E - 4; op = .95; }
-      else if (e.kind === 'user_note') { cat = 'note'; y = TOP - 5; hh = LANE_E + 2; op = .95; }
-      else { y = TOP + 7; hh = LANE_E - 16; op = .5; w = Math.max(2, stepW * 0.45); }
+      if (c) {
+        // Even rhythm on x; the bar grows upward with runtime, so a slow,
+        // expensive call reads taller at a glance.
+        cat = c.cat; op = .95;
+        const dur = e.duration_ms || 0;
+        hh = Math.min(LANE_E - 2, 9 + (dur > 0 ? Math.log10(1 + dur / 100) * 6.5 : 0));
+        y = TOP + LANE_E - 2 - hh;
+      }
+      else if (e.kind === 'user_note') { cat = 'note'; y = TOP - 6; hh = LANE_E + 4; op = .95; w = Math.max(5, stepW * 1.35); }
+      else { y = TOP + LANE_E - 10; hh = 8; op = .5; w = Math.max(2, stepW * 0.45); }
     } else {
       if (c) {
         cat = c.cat; op = .92;
@@ -700,7 +776,9 @@ function renderOverview() {
       } else if (e.kind === 'user_note') { cat = 'note'; y = TOP - 5; hh = LANE_E + 2; w = 3.2; op = .95; }
       else { w = 2.4; y = TOP + 7; hh = LANE_E - 16; op = .5; }
     }
-    marks.push({ x: ex, w: Math.min(w, W - ex), y, h: hh, cat, op });
+    const mark = { x: ex, w: Math.min(w, W - ex), y, h: hh, cat, op, id: e.id };
+    marks.push(mark);
+    ovMarkById.set(e.id, mark);
     ovIndex.push({ x: ex, w, e, turn: t.index });
   });
   if (curBand) curBand.x1 = W;
@@ -777,6 +855,14 @@ function renderOverview() {
       ctx2.fillRect(m.x, m.y, m.w, m.h);
     });
     ctx2.globalAlpha = 1;
+    // hover / cross-jump feedback ring
+    [ovHoverId, ovFlashId].forEach(idv => {
+      const m = idv && ovMarkById.get(idv);
+      if (!m) return;
+      ctx2.strokeStyle = cssVar('--accent'); ctx2.lineWidth = 1.8;
+      ctx2.strokeRect(m.x - 2.5, m.y - 2.5, m.w + 5, m.h + 5);
+      ctx2.lineWidth = 1;
+    });
     if (ovCursorX != null) {
       ctx2.fillStyle = cssVar('--accent'); ctx2.globalAlpha = .65;
       ctx2.fillRect(ovCursorX, TOP-12, 2, H-AXIS-4);
@@ -815,6 +901,8 @@ function renderOverview() {
   canvas.addEventListener('mousemove', ev => {
     if (panned) return;
     const best = hit(ev);
+    const nextHover = best ? best.e.id : null;
+    if (nextHover !== ovHoverId) { ovHoverId = nextHover; ovDraw(); }
     if (!best) { tip.style.display = 'none'; canvas.style.cursor = ''; return; }
     const e = best.e;
     tip.textContent = '';
@@ -828,7 +916,7 @@ function renderOverview() {
     tip.style.top = Math.max(8, ev.clientY - tip.offsetHeight - 10) + 'px';
     canvas.style.cursor = 'pointer';
   });
-  canvas.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+  canvas.addEventListener('mouseleave', () => { tip.style.display = 'none'; if (ovHoverId) { ovHoverId = null; ovDraw(); } });
   canvas.addEventListener('click', ev => {
     if (panned) { panned = false; return; }
     const best = hit(ev); if (best) jumpToEvent(best.e.id);
@@ -848,13 +936,32 @@ function renderOverview() {
     wrap2.scrollLeft = Math.max(0, anchorFrac * wrap2.scrollWidth - anchorPx);
   }, { passive: false });
 }
+/* Reverse sync: a ledger click scrolls the overview to the event's mark
+   and pulses a ring around it. */
+let ovFlashTimer = 0;
+function revealMark(id) {
+  const m = ovMarkById.get(id);
+  if (!m || !ovDraw) return;
+  const wrap = $('#ov-scroll');
+  const target = Math.max(0, m.x - wrap.clientWidth / 2);
+  glideScroll(wrap, target);
+  ovFlashId = id; ovDraw();
+  setTimeout(ovDraw, 180);   // redraw after the scroll settles
+  clearTimeout(ovFlashTimer);
+  ovFlashTimer = setTimeout(() => { ovFlashId = null; if (ovDraw) ovDraw(); }, 1600);
+}
 $('#ov-even').addEventListener('click', () => { state.ovMode = 'even'; state.ovZoom = 1; renderOverview(); });
 $('#ov-time').addEventListener('click', () => { state.ovMode = 'time'; state.ovZoom = 1; renderOverview(); });
 // One persistent scroll/resize hookup; renderOverview only swaps ovDraw.
 (() => {
   const wrap = $('#ov-scroll');
-  let raf = 0;
-  wrap.addEventListener('scroll', () => { if (!ovDraw) return; cancelAnimationFrame(raf); raf = requestAnimationFrame(ovDraw); }, { passive:true });
+  let raf = 0, fallback = 0;
+  wrap.addEventListener('scroll', () => {
+    if (!ovDraw) return;
+    cancelAnimationFrame(raf); clearTimeout(fallback);
+    raf = requestAnimationFrame(ovDraw);
+    fallback = setTimeout(ovDraw, 40);   // panes without rAF still redraw
+  }, { passive:true });
   new ResizeObserver(() => { if (ovDraw) ovDraw(); }).observe(wrap);
   if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (ovDraw) ovDraw(); });
 })();
@@ -864,7 +971,7 @@ function syncOverviewCursor() {
   ovCursorX = tx;
   const wrap = $('#ov-scroll');
   if (tx < wrap.scrollLeft + 40 || tx > wrap.scrollLeft + wrap.clientWidth - 40)
-    wrap.scrollTo({ left: Math.max(0, tx - wrap.clientWidth / 2), behavior:'smooth' });
+    glideScroll(wrap, Math.max(0, tx - wrap.clientWidth / 2));
   if (ovDraw) ovDraw();
 }
 
@@ -918,10 +1025,11 @@ function flyToAsk(fromEl) {
     + `background:var(--accent);left:${a.left + a.width/2 - 6}px;top:${a.top + a.height/2 - 6}px;`
     + `transition:transform .55s cubic-bezier(.4,0,.6,1),opacity .55s;pointer-events:none;`;
   document.body.append(dot);
-  requestAnimationFrame(() => {
+  const kick = () => {
     dot.style.transform = `translate(${b.left + b.width/2 - (a.left + a.width/2)}px,${b.top + b.height/2 - (a.top + a.height/2)}px) scale(.5)`;
     dot.style.opacity = '0.2';
-  });
+  };
+  requestAnimationFrame(kick); setTimeout(kick, 30);
   setTimeout(() => {
     dot.remove();
     target.style.transform = 'scale(1.12)';
