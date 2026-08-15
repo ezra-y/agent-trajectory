@@ -108,7 +108,14 @@
   .overview { margin-bottom:14px; padding:12px 0 4px; }
   .overview .panel-title { padding:0 14px; display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
   .overview .panel-title .hint { text-transform:none; letter-spacing:0; font-weight:400; color:var(--ink-3); font-size:12px; }
-  #ov-scroll { overflow-x:auto; overflow-y:hidden; scrollbar-width:thin; position:relative; padding:0 14px 8px; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:7px; overflow:hidden; vertical-align:1px; }
+  .segbtn { font-size:11.5px; padding:2px 9px; color:var(--ink-3); letter-spacing:0; text-transform:none; }
+  .segbtn.active { background:var(--accent-soft); color:var(--accent); font-weight:600; }
+  .ov-legend { display:flex; flex-wrap:wrap; gap:4px 12px; padding:2px 14px 6px; font-size:12px; color:var(--ink-2); }
+  .ov-legend .li { display:inline-flex; align-items:center; gap:5px; }
+  .ov-legend .sw { width:9px; height:9px; border-radius:2.5px; }
+  #ov-scroll { overflow-x:auto; overflow-y:hidden; scrollbar-width:thin; position:relative; padding:0 14px 8px; cursor:grab; }
+  #ov-scroll.panning { cursor:grabbing; }
   #ov-tip {
     position:fixed; z-index:50; display:none; pointer-events:none; max-width:340px;
     background:var(--surface); border:1px solid var(--line); border-radius:8px; box-shadow:var(--shadow);
@@ -268,7 +275,11 @@
     </div>
 
     <section class="card overview" id="overview">
-      <div class="panel-title">Overview <span class="hint">click a mark to jump · wheel to zoom · ≈ marks skipped idle time · dashed line = context window</span></div>
+      <div class="panel-title">Overview
+        <span class="seg"><button class="segbtn active" id="ov-even" title="One block per step — even rhythm">Steps</button><button class="segbtn" id="ov-time" title="Real timing (idle gaps compressed to ≈)">Time</button></span>
+        <span class="hint" id="ov-hint">click a block to jump · drag to pan · wheel to zoom</span>
+      </div>
+      <div class="ov-legend" id="ov-legend"></div>
       <div id="ov-scroll"></div>
     </section>
 
@@ -350,6 +361,7 @@ const state = {
   activeTurn: 1,
   follow: true,
   ovZoom: 1,
+  ovMode: 'even',
 };
 const annByTurn = () => new Map(((ANN && ANN.turns) || []).map(t => [t.index, t]));
 
@@ -461,8 +473,8 @@ function buildRow(turn, e, a) {
   }
   main.append(line); row.append(main);
   const rmeta = h('span','rmeta');
-  const ask = h('button','askbtn','问AI'); ask.title = 'Ask AI about this step';
-  ask.addEventListener('click', ev => { ev.stopPropagation(); askAbout(turn, e, c); });
+  const ask = h('button','askbtn','问AI'); ask.title = 'Collect this step into the Ask-AI notebook';
+  ask.addEventListener('click', ev => { ev.stopPropagation(); askAbout(turn, e, c, ask); });
   rmeta.append(ask);
   if (e.duration_ms != null) rmeta.append(h('span', null, fmtMs(e.duration_ms)));
   if (e.kind === 'tool') { const d = h('span','dot ' + (e.status || 'none')); d.title = e.status || 'no result recorded'; rmeta.append(d); }
@@ -564,85 +576,140 @@ document.addEventListener('keydown', ev => {
 });
 
 /* ============ overview strip: virtualized canvas timeline ============
+   Two x-axis modes:
+     - "Steps" (default): one equal-width block per event — the even rhythm a
+       reader scans, like DSH's record overview.
+     - "Time": real timing, tool bars sized by duration, idle gaps > 60 s
+       compressed to a sliver marked ≈.
    The scroll container holds a cheap full-width spacer plus one
-   viewport-sized sticky <canvas>; each frame draws only the visible time
-   window. A single giant SVG/canvas layer (tested up to 26k px) wedges
-   compositors and screenshot pipelines — virtualization avoids that class
-   of bug entirely and keeps redraws O(visible marks). */
+   viewport-sized sticky <canvas>; each frame draws only the visible window.
+   (A single giant SVG/canvas layer wedges compositors and screenshot
+   pipelines — virtualization avoids that class of bug entirely.) */
 let ovIndex = [], ovXOfTurn = new Map(), ovDraw = null, ovCursorX = null;
 const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#888';
+const KIND_GLYPH_LEGEND = [
+  ['think / reply', '--ink-3'], ['your message', '--accent'], ['compaction ⟲', '--warn'],
+];
+function renderOvLegend(counts) {
+  const box = $('#ov-legend'); box.textContent = '';
+  Object.keys(CAT_LABEL).forEach(cat => {
+    if (!counts[cat] || cat === 'other') return;
+    const li = h('span','li');
+    const sw = h('span','sw'); sw.style.background = cssVar('--c-' + cat);
+    li.append(sw, h('span', null, CAT_LABEL[cat]));
+    box.append(li);
+  });
+  KIND_GLYPH_LEGEND.forEach(([label, token]) => {
+    const li = h('span','li');
+    const sw = h('span','sw'); sw.style.background = cssVar(token); sw.style.opacity = '.6';
+    li.append(sw, h('span', null, label));
+    box.append(li);
+  });
+  const li = h('span','li');
+  const sw = h('span','sw'); sw.style.cssText = 'height:2px;border-radius:0;background:var(--accent)';
+  li.append(sw, h('span', null, 'context used'));
+  box.append(li);
+}
 function renderOverview() {
   const wrap = $('#ov-scroll'); const keepScroll = wrap.scrollLeft;
   wrap.textContent = ''; ovIndex = []; ovXOfTurn = new Map(); ovDraw = null;
   const events = [];
   DATA.turns.forEach(t => t.events.forEach(e => events.push({ t, e })));
-  const timed = events.filter(x => x.e.ts != null);
-  if (timed.length < 2) { $('#overview').style.display = 'none'; return; }
+  if (events.length < 2) { $('#overview').style.display = 'none'; return; }
   $('#overview').style.display = '';
-  // Gap-compressed time axis: idle stretches longer than GAP_MS collapse to
-  // a fixed sliver (marked ≈), so a session with hours of idle time doesn't
-  // dilute the interesting parts into an ocean of blank pixels.
-  const GAP_MS = 60000;
-  const stamps = [...new Set(timed.map(v => v.e.ts))].sort((a,b) => a-b);
-  const vt = [0], gaps = [];
-  for (let i = 1; i < stamps.length; i++) {
-    const dt = stamps[i] - stamps[i-1];
-    vt[i] = vt[i-1] + Math.min(dt, GAP_MS);
-    if (dt > GAP_MS) gaps.push(vt[i]);
-  }
-  const totalV = vt[vt.length-1] + 1000;
-  // Default width stays under 6000px (wide scroll regions upset some embedded
-  // renderers, and kilometer-long strips are bad UX anyway); the mouse wheel
-  // zooms in up to 16x with the same virtualization.
-  const basePx = Math.min(7, 5800 * 1000 / totalV);
-  const pxPerSec = basePx * (state.ovZoom || 1);
-  const W = Math.max(900, Math.round(totalV / 1000 * pxPerSec) + 8);
-  const scaleX = (W - 8) / totalV;
-  const virtOf = ts => {          // binary-search stamps, clamp into gaps
-    let lo = 0, hi = stamps.length - 1;
-    if (ts <= stamps[0]) return 0;
-    if (ts >= stamps[hi]) return vt[hi] + Math.min(ts - stamps[hi], GAP_MS);
-    while (hi - lo > 1) { const mid = (lo + hi) >> 1; (stamps[mid] <= ts ? lo = mid : hi = mid); }
-    return vt[lo] + Math.min(ts - stamps[lo], GAP_MS);
-  };
-  const LANE_E = 30, LANE_C = 46, AXIS = 20, TOP = 14;
-  const H = TOP + LANE_E + 6 + LANE_C + AXIS;
-  const x = ts => virtOf(ts) * scaleX + 4;
+  const mode = state.ovMode || 'even';
+  $('#ov-even').classList.toggle('active', mode === 'even');
+  $('#ov-time').classList.toggle('active', mode === 'time');
+  $('#ov-hint').textContent = mode === 'even'
+    ? 'one block per step · click to jump · drag to pan · wheel to zoom'
+    : 'real timing, bar length = duration · ≈ skips idle time · wheel to zoom';
 
-  // Precompute draw records in virtual coordinates.
-  const ctxPts = [];
-  events.forEach(({e}) => { if (e.context_tokens != null && e.ts != null) ctxPts.push({ x: x(e.ts), v: e.context_tokens }); });
-  const maxCtx = Math.max(DATA.context_window || 0, ...ctxPts.map(p => p.v), 1);
-  const cy = v => TOP + LANE_E + 6 + LANE_C * (1 - v / maxCtx);
-  const turnMarks = [];
-  DATA.turns.forEach(t => {
-    const ts = t.started ?? (t.events[0] && t.events[0].ts);
-    if (ts == null) return;
-    const tx = x(ts); ovXOfTurn.set(t.index, tx);
-    turnMarks.push({ x: tx, label: '#' + t.index });
-  });
-  // Tool bars stagger across 3 sub-rows on collision, so overlapping
-  // long-running calls stay individually visible.
-  const marks = [], compactions = [];
+  const LANE_E = 30, LANE_C = 42, AXIS = 22, TOP = 18;
+  const H = TOP + LANE_E + 6 + LANE_C + AXIS;
+  const zoom = state.ovZoom || 1;
+
+  // ---- x mapping per mode ----
+  let W, xOfEvent, gaps = [];   // xOfEvent(i, e) -> virtual x
+  if (mode === 'even') {
+    const n = events.length;
+    const step = Math.min(10, Math.max(4, 5600 / n)) * zoom;
+    W = Math.max(900, Math.round(n * step) + 12);
+    xOfEvent = i => i * step + 6;
+    var stepW = step;                        // bar width base for even mode
+  } else {
+    const timed = events.filter(v => v.e.ts != null);
+    if (timed.length < 2) { $('#overview').style.display = 'none'; return; }
+    const GAP_MS = 60000;
+    const stamps = [...new Set(timed.map(v => v.e.ts))].sort((a,b) => a-b);
+    const vt = [0];
+    for (let i = 1; i < stamps.length; i++) {
+      const dt = stamps[i] - stamps[i-1];
+      vt[i] = vt[i-1] + Math.min(dt, GAP_MS);
+      if (dt > GAP_MS) gaps.push(vt[i]);
+    }
+    const totalV = vt[vt.length-1] + 1000;
+    const basePx = Math.min(7, 5600 * 1000 / totalV);
+    W = Math.max(900, Math.round(totalV / 1000 * basePx * zoom) + 8);
+    const scaleX = (W - 8) / totalV;
+    const virtOf = ts => {
+      let lo = 0, hi = stamps.length - 1;
+      if (ts <= stamps[0]) return 0;
+      if (ts >= stamps[hi]) return vt[hi] + Math.min(ts - stamps[hi], GAP_MS);
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; (stamps[mid] <= ts ? lo = mid : hi = mid); }
+      return vt[lo] + Math.min(ts - stamps[lo], GAP_MS);
+    };
+    gaps = gaps.map(gv => gv * scaleX + 4);
+    var timeX = ts => virtOf(ts) * scaleX + 4;
+    let lastX = 4;
+    xOfEvent = (i, e) => { if (e.ts != null) lastX = timeX(e.ts); return lastX; };
+    var durW = (e, ex) => e.duration_ms ? Math.max(3, timeX(e.ts + e.duration_ms) - ex) : 3;
+  }
+
+  // ---- precompute draw records ----
+  const counts = {};
+  const marks = [], compactions = [], ctxPts = [];
+  const bands = [];                     // zebra bands per turn + labels
   const SUB = 3, subH = (LANE_E - 4) / SUB, subEnd = [0, 0, 0];
-  events.forEach(({t,e}) => {
-    if (e.ts == null) return;
-    if (e.kind === 'compaction') { compactions.push(x(e.ts)); return; }
+  let curBand = null;
+  events.forEach(({t, e}, i) => {
+    const ex = xOfEvent(i, e);
+    if (!curBand || curBand.turn !== t.index) {
+      if (curBand) curBand.x1 = ex;
+      curBand = { turn: t.index, x0: ex, x1: null };
+      bands.push(curBand);
+      ovXOfTurn.set(t.index, ex);
+    }
+    if (e.context_tokens != null) ctxPts.push({ x: ex, v: e.context_tokens });
+    if (e.kind === 'compaction') { compactions.push(ex); return; }
     const c = categorize(e);
-    const ex = x(e.ts);
-    let w = 2.4, cat = null, y = TOP + 8, hh = LANE_E - 14, op = .55;
-    if (c) {
-      cat = c.cat; op = .92;
-      if (e.duration_ms) w = Math.max(3, x(e.ts + e.duration_ms) - ex);
-      let row = subEnd.findIndex(end => end <= ex + 0.5);
-      if (row === -1) row = subEnd.indexOf(Math.min(...subEnd));
-      subEnd[row] = ex + w + 1.2;
-      y = TOP + row * subH; hh = subH - 2;
-    } else if (e.kind === 'user_note') { cat = 'note'; y = TOP - 4; hh = LANE_E; w = 3.2; op = .95; }
+    if (c) counts[c.cat] = (counts[c.cat] || 0) + 1;
+    let w, y, hh, cat = null, op;
+    if (mode === 'even') {
+      w = Math.max(2.5, stepW * 0.72);
+      if (c) { cat = c.cat; y = TOP; hh = LANE_E - 4; op = .95; }
+      else if (e.kind === 'user_note') { cat = 'note'; y = TOP - 5; hh = LANE_E + 2; op = .95; }
+      else { y = TOP + 7; hh = LANE_E - 16; op = .5; w = Math.max(2, stepW * 0.45); }
+    } else {
+      if (c) {
+        cat = c.cat; op = .92;
+        w = durW(e, ex);
+        let row = subEnd.findIndex(end => end <= ex + 0.5);
+        if (row === -1) row = subEnd.indexOf(Math.min(...subEnd));
+        subEnd[row] = ex + w + 1.2;
+        y = TOP + row * subH; hh = subH - 2;
+      } else if (e.kind === 'user_note') { cat = 'note'; y = TOP - 5; hh = LANE_E + 2; w = 3.2; op = .95; }
+      else { w = 2.4; y = TOP + 7; hh = LANE_E - 16; op = .5; }
+    }
     marks.push({ x: ex, w: Math.min(w, W - ex), y, h: hh, cat, op });
     ovIndex.push({ x: ex, w, e, turn: t.index });
   });
+  if (curBand) curBand.x1 = W;
+  renderOvLegend(counts);
 
+  const maxCtx = Math.max(DATA.context_window || 0, ...ctxPts.map(p => p.v), 1);
+  const cy = v => TOP + LANE_E + 6 + LANE_C * (1 - v / maxCtx);
+
+  // ---- DOM: full-width spacer + viewport-sized sticky canvas ----
   const spacer = h('div');
   spacer.style.cssText = `width:${W}px;height:${H}px;`;
   const canvas = document.createElement('canvas');
@@ -660,14 +727,18 @@ function renderOverview() {
     ctx2.setTransform(dpr, 0, 0, dpr, -sx*dpr, 0);
     ctx2.clearRect(sx, 0, cw, H);
     const vis0 = sx - 60, vis1 = sx + cw + 60;
-    ctx2.lineWidth = 1;
-    ctx2.strokeStyle = cssVar('--line');
-    ctx2.fillStyle = cssVar('--ink-3');
-    ctx2.font = '11px system-ui';
-    turnMarks.forEach(m => {
-      if (m.x < vis0 || m.x > vis1) return;
-      ctx2.beginPath(); ctx2.moveTo(m.x, TOP-8); ctx2.lineTo(m.x, H-AXIS+4); ctx2.stroke();
-      ctx2.fillText(m.label, m.x + 4, H - 6);
+    // zebra bands + turn labels: the "which turn am I in" layer
+    bands.forEach((b, bi) => {
+      if (b.x1 < vis0 || b.x0 > vis1) return;
+      if (bi % 2 === 1) {
+        ctx2.fillStyle = cssVar('--ink-3'); ctx2.globalAlpha = .07;
+        ctx2.fillRect(b.x0 - 1, 2, b.x1 - b.x0, H - AXIS + 6);
+        ctx2.globalAlpha = 1;
+      }
+      ctx2.strokeStyle = cssVar('--line');
+      ctx2.beginPath(); ctx2.moveTo(b.x0 - 1, 2); ctx2.lineTo(b.x0 - 1, H - AXIS + 8); ctx2.stroke();
+      ctx2.fillStyle = cssVar('--accent'); ctx2.font = 'bold 11.5px system-ui';
+      ctx2.fillText('#' + b.turn, b.x0 + 4, H - 7);
     });
     if (DATA.context_window) {
       const yw = cy(DATA.context_window);
@@ -678,9 +749,8 @@ function renderOverview() {
     ctx2.strokeStyle = cssVar('--warn'); ctx2.setLineDash([2,3]); ctx2.lineWidth = 1.4;
     compactions.forEach(vx => { if (vx < vis0 || vx > vis1) return; ctx2.beginPath(); ctx2.moveTo(vx, TOP-6); ctx2.lineTo(vx, H-AXIS); ctx2.stroke(); });
     ctx2.setLineDash([]);
-    // ≈ marks where idle time was compressed out of the axis
     ctx2.fillStyle = cssVar('--ink-3'); ctx2.font = '10px system-ui';
-    gaps.forEach(gv => { const gx = gv * scaleX + 4; if (gx < vis0 || gx > vis1) return; ctx2.fillText('≈', gx - 3, H - AXIS + 12); });
+    gaps.forEach(gx => { if (gx < vis0 || gx > vis1) return; ctx2.fillText('≈', gx - 3, H - AXIS + 12); });
     ctx2.lineWidth = 1.6;
     if (ctxPts.length > 1) {
       ctx2.strokeStyle = cssVar('--accent'); ctx2.globalAlpha = .9;
@@ -709,13 +779,14 @@ function renderOverview() {
     ctx2.globalAlpha = 1;
     if (ovCursorX != null) {
       ctx2.fillStyle = cssVar('--accent'); ctx2.globalAlpha = .65;
-      ctx2.fillRect(ovCursorX, TOP-10, 2, H-AXIS-8);
+      ctx2.fillRect(ovCursorX, TOP-12, 2, H-AXIS-4);
       ctx2.globalAlpha = 1;
     }
   };
   wrap.scrollLeft = keepScroll;
   ovDraw();
 
+  // ---- interactions: hover tooltip, click jump, drag pan, wheel zoom ----
   const tip = $('#ov-tip');
   const hit = ev => {
     const r = canvas.getBoundingClientRect();
@@ -724,9 +795,27 @@ function renderOverview() {
     ovIndex.forEach(m => { const d = px < m.x ? m.x - px : px > m.x + m.w ? px - m.x - m.w : 0; if (d < dist) { dist = d; best = m; } });
     return best;
   };
+  let panned = false;
+  canvas.addEventListener('pointerdown', ev => {
+    const startX = ev.clientX, startScroll = wrap.scrollLeft;
+    panned = false;
+    const move = mv => {
+      const dx = mv.clientX - startX;
+      if (Math.abs(dx) > 4) { panned = true; wrap.classList.add('panning'); }
+      if (panned) { wrap.scrollLeft = startScroll - dx; tip.style.display = 'none'; }
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      wrap.classList.remove('panning');
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
   canvas.addEventListener('mousemove', ev => {
+    if (panned) return;
     const best = hit(ev);
-    if (!best) { tip.style.display = 'none'; canvas.style.cursor = 'default'; return; }
+    if (!best) { tip.style.display = 'none'; canvas.style.cursor = ''; return; }
     const e = best.e;
     tip.textContent = '';
     const l1 = h('div'); l1.append(h('b', null, e.tool ? shortToolName(e.tool) : e.kind));
@@ -740,23 +829,27 @@ function renderOverview() {
     canvas.style.cursor = 'pointer';
   });
   canvas.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
-  canvas.addEventListener('click', ev => { const best = hit(ev); if (best) jumpToEvent(best.e.id); });
+  canvas.addEventListener('click', ev => {
+    if (panned) { panned = false; return; }
+    const best = hit(ev); if (best) jumpToEvent(best.e.id);
+  });
   canvas.addEventListener('wheel', ev => {
     if (!ev.deltaY) return;
     ev.preventDefault();
     const r = canvas.getBoundingClientRect();
     const anchorPx = ev.clientX - r.left;
-    const anchorV = (wrap.scrollLeft + anchorPx - 4) / scaleX;   // virtual ms under cursor
+    const anchorFrac = (wrap.scrollLeft + anchorPx) / W;
     const cur = state.ovZoom || 1;
     const next = Math.min(16, Math.max(1, cur * (ev.deltaY < 0 ? 1.3 : 1/1.3)));
     if (Math.abs(next - cur) < 0.01) return;
     state.ovZoom = next;
     renderOverview();
     const wrap2 = $('#ov-scroll');
-    const newScale = (Math.max(900, Math.round(totalV / 1000 * basePx * next) + 8) - 8) / totalV;
-    wrap2.scrollLeft = Math.max(0, anchorV * newScale + 4 - anchorPx);
+    wrap2.scrollLeft = Math.max(0, anchorFrac * wrap2.scrollWidth - anchorPx);
   }, { passive: false });
 }
+$('#ov-even').addEventListener('click', () => { state.ovMode = 'even'; state.ovZoom = 1; renderOverview(); });
+$('#ov-time').addEventListener('click', () => { state.ovMode = 'time'; state.ovZoom = 1; renderOverview(); });
 // One persistent scroll/resize hookup; renderOverview only swaps ovDraw.
 (() => {
   const wrap = $('#ov-scroll');
@@ -789,18 +882,70 @@ let basket = [];
 try { basket = JSON.parse(localStorage.getItem(basketKey) || '[]'); } catch {}
 const saveBasket = () => { try { localStorage.setItem(basketKey, JSON.stringify(basket.slice(-50))); } catch {} };
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2400); }
+
+/* Clipboard with fallbacks — every path gives visible feedback. */
+async function copyText(text, okMsg) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      toast(okMsg || 'Copied'); return true;
+    }
+  } catch { /* fall through */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(ta); ta.select();
+    const ok = document.execCommand('copy'); ta.remove();
+    if (ok) { toast(okMsg || 'Copied'); return true; }
+  } catch { /* fall through */ }
+  // Last resort: show the text selected so the user can copy manually.
+  const inp = $('#ask-input'); openDrawer(); inp.value = text; inp.focus(); inp.select();
+  toast('Clipboard blocked here — text placed below, copy it manually');
+  return false;
+}
+
+function updateAskBadge() {
+  const btn = $('#ask-open');
+  btn.textContent = basket.length ? `Ask AI (${basket.length})` : 'Ask AI';
+}
+/* A dot flies from the clicked row button to the Ask AI button. */
+function flyToAsk(fromEl) {
+  const target = $('#ask-open');
+  if (!fromEl || !target) return;
+  const a = fromEl.getBoundingClientRect(), b = target.getBoundingClientRect();
+  const dot = h('div');
+  dot.style.cssText = `position:fixed;z-index:80;width:12px;height:12px;border-radius:999px;`
+    + `background:var(--accent);left:${a.left + a.width/2 - 6}px;top:${a.top + a.height/2 - 6}px;`
+    + `transition:transform .55s cubic-bezier(.4,0,.6,1),opacity .55s;pointer-events:none;`;
+  document.body.append(dot);
+  requestAnimationFrame(() => {
+    dot.style.transform = `translate(${b.left + b.width/2 - (a.left + a.width/2)}px,${b.top + b.height/2 - (a.top + a.height/2)}px) scale(.5)`;
+    dot.style.opacity = '0.2';
+  });
+  setTimeout(() => {
+    dot.remove();
+    target.style.transform = 'scale(1.12)';
+    setTimeout(() => { target.style.transform = ''; }, 140);
+  }, 560);
+}
 function openDrawer() { $('#drawer').classList.add('open'); renderBasket(); }
 $('#ask-open').addEventListener('click', openDrawer);
+$('#ask-open').style.transition = 'transform .14s';
 $('#drawer-close').addEventListener('click', () => $('#drawer').classList.remove('open'));
 $('#ask-clear').addEventListener('click', () => { basket = []; saveBasket(); renderBasket(); });
 
-function askAbout(turn, e, c) {
+function askAbout(turn, e, c, fromEl) {
   const what = e.kind === 'tool'
     ? `调用了工具 ${e.tool}${c ? '（类别 ' + c.label + '）' : ''}，参数摘要：${(e.args||'').slice(0,200)}`
     : `有一条 ${e.kind} 记录：${(e.text||'').slice(0,200)}`;
   const q = `我在看一个 AI agent 的会话轨迹。第 ${turn.index} 轮里${what}。请用通俗的语言简短解释：这个工具/这一步是什么、agent 为什么可能这么做？`;
   basket.push({ q, a:'' });
-  saveBasket(); openDrawer();
+  saveBasket();
+  // Collect quietly: fly-in animation + counter. The drawer opens only from
+  // the Ask AI button, so collecting several questions doesn't interrupt.
+  flyToAsk(fromEl);
+  updateAskBadge();
+  if ($('#drawer').classList.contains('open')) renderBasket();
 }
 function renderBasket() {
   const list = $('#ask-list'); list.textContent = '';
@@ -808,29 +953,31 @@ function renderBasket() {
     const p = h('div', null, 'Hover any step and press 问AI to collect a question — or type one below.');
     p.style.cssText = 'color:var(--ink-3);font-size:14px'; list.append(p);
   }
+  const canAnswer = CFG.live && CFG.ask;
   basket.forEach((item, i) => {
     const box = h('div','q-item');
     box.append(h('div','q', item.q));
     const a = h('div','a', item.a || ''); box.append(a);
     const acts = h('div','q-actions');
-    const askB = h('button','tbtn primary', item.a ? 'Ask again' : 'Ask');
+    const askB = h('button','tbtn primary', canAnswer ? (item.a ? 'Ask again' : 'Ask') : 'Copy for AI');
     askB.addEventListener('click', () => runAsk(item, a, askB));
     const copyB = h('button','tbtn','Copy');
-    copyB.addEventListener('click', () => { navigator.clipboard && navigator.clipboard.writeText(item.q).then(() => toast('Copied — paste into any AI')); });
+    copyB.addEventListener('click', () => copyText(item.q, 'Question copied — paste into any AI'));
     const delB = h('button','tbtn','✕');
-    delB.addEventListener('click', () => { basket.splice(i,1); saveBasket(); renderBasket(); });
+    delB.addEventListener('click', () => { basket.splice(i,1); saveBasket(); renderBasket(); updateAskBadge(); });
     acts.append(askB, copyB, delB); box.append(acts);
     list.append(box);
   });
   list.scrollTop = list.scrollHeight;
-  $('#ask-hint').textContent = CFG.live && CFG.ask
+  updateAskBadge();
+  $('#ask-hint').textContent = canAnswer
     ? 'Answered locally via ' + (CFG.ask_cli || 'CLI') + ' — only that call leaves this page.'
-    : CFG.live ? 'No AI CLI found — use Copy and paste into your agent.'
-    : 'Static page: use Copy, then paste into your agent chat.';
+    : CFG.live ? 'No AI CLI found — Copy and paste into your agent.'
+    : 'Static page: Copy, then paste into your agent chat (live server answers in-page).';
 }
 async function runAsk(item, aEl, btn) {
   if (!(CFG.live && CFG.ask)) {
-    navigator.clipboard && navigator.clipboard.writeText(item.q).then(() => toast('Copied — run the live server (serve.py) for in-page answers'));
+    copyText(item.q, 'Copied — paste into your agent (serve.py answers in-page)');
     return;
   }
   btn.disabled = true; btn.textContent = 'Asking…'; aEl.textContent = '';
@@ -848,8 +995,9 @@ $('#ask-send').addEventListener('click', () => {
   $('#ask-input').value = '';
   basket.push({ q, a:'' }); saveBasket(); renderBasket();
   if (CFG.live && CFG.ask) {
-    const boxes = $('#ask-list').querySelectorAll('.q-item .q-actions .tbtn');
-    if (boxes.length) boxes[boxes.length - 3] && boxes[boxes.length - 3].click();
+    const last = $('#ask-list').lastElementChild;
+    const btn = last && last.querySelector('.q-actions .tbtn');
+    if (btn) btn.click();
   }
 });
 $('#ask-input').addEventListener('keydown', ev => { if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) $('#ask-send').click(); });
@@ -865,7 +1013,7 @@ $('#export-html').addEventListener('click', () => {
 });
 
 /* ================= live updates ================= */
-function renderAll() { renderHeader(); renderNav(); renderFilters(); renderOverview(); renderTurns(); refreshAnnUI(); }
+function renderAll() { renderHeader(); renderNav(); renderFilters(); renderOverview(); renderTurns(); refreshAnnUI(); updateAskBadge(); }
 function blinkLive() {
   const dot = document.querySelector('.live-dot');
   if (!dot) return;
