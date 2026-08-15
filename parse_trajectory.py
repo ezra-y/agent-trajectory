@@ -189,6 +189,18 @@ def parse_claude(path):
             origin_kind = (e.get("origin") or {}).get("kind")
             is_human = not e.get("isMeta") and origin_kind in (None, "human")
             if isinstance(content, str):
+                # Slash-command records arrive wrapped in markers: show the
+                # command plus its args as the turn text; command stdout and
+                # bare invocations stay inside the current turn.
+                if content.lstrip().startswith("<local-command-stdout"):
+                    is_human = False
+                m = re.match(r"\s*<command-name>(.*?)</command-name>", content, re.S)
+                if m:
+                    args = re.search(r"<command-args>(.*?)</command-args>", content, re.S)
+                    arg_text = args.group(1).strip() if args else ""
+                    content = (m.group(1).strip() + " " + arg_text).strip()
+                    if not arg_text:
+                        is_human = False
                 if is_human:
                     new_turn(content, ts)
                 else:
