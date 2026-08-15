@@ -204,12 +204,12 @@
   .drawer.open { transform:none; }
   .drawer-head { padding:14px 16px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:8px; }
   .drawer-head h3 { margin:0; font-size:15px; flex:1; }
-  .drawer-body { flex:1; overflow-y:auto; padding:12px 16px; display:flex; flex-direction:column; gap:12px; }
+  .drawer-body { flex:1; overflow-y:auto; overflow-x:hidden; padding:12px 16px; display:flex; flex-direction:column; gap:12px; }
   .q-item { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
-  .q-item .q { font-size:14.5px; margin-bottom:6px; }
-  .q-item .a { font-size:14px; color:var(--ink-2); white-space:pre-wrap; overflow-wrap:anywhere; border-top:1px dashed var(--line); padding-top:6px; margin-top:2px; }
+  .q-item .q { font-size:14.5px; margin-bottom:6px; overflow-wrap:anywhere; word-break:break-word; min-width:0; }
+  .q-item .a { font-size:14px; color:var(--ink-2); white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; min-width:0; border-top:1px dashed var(--line); padding-top:6px; margin-top:2px; }
   .q-item .a:empty { display:none; }
-  .q-actions { display:flex; gap:8px; margin-top:6px; }
+  .q-actions { display:flex; gap:8px; margin-top:6px; flex-wrap:wrap; }
   .q-actions .tbtn { font-size:12.5px; padding:3px 9px; }
   .drawer-foot { border-top:1px solid var(--line); padding:10px 16px; }
   .drawer-foot textarea {
@@ -1237,8 +1237,8 @@ $('#ask-clear').addEventListener('click', () => { basket = []; saveBasket(); ren
 
 function askAbout(turn, e, c, fromEl) {
   const what = e.kind === 'tool'
-    ? `调用了工具 ${e.tool}${c ? '（类别 ' + c.label + '）' : ''}，参数摘要：${(e.args||'').slice(0,200)}`
-    : `有一条 ${e.kind} 记录：${(e.text||'').slice(0,200)}`;
+    ? `调用了工具 ${e.tool}${c ? '（类别 ' + c.label + '）' : ''}，参数摘要：${(e.args||'').slice(0,120)}`
+    : `有一条 ${e.kind} 记录：${(e.text||'').slice(0,140)}`;
   const q = `我在看一个 AI agent 的会话轨迹。第 ${turn.index} 轮里${what}。请用通俗的语言简短解释：这个工具/这一步是什么、agent 为什么可能这么做？`;
   basket.push({ q, a:'' });
   saveBasket();
