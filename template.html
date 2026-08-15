@@ -224,6 +224,15 @@
   .big-btn:hover { filter:brightness(1.08); }
   .big-btn:active { transform:translateY(1px); }
   .big-btn[disabled] { opacity:.5; }
+  .menu-wrap { position:relative; display:inline-flex; }
+  .menu {
+    position:absolute; top:calc(100% + 6px); right:0; min-width:190px; z-index:40;
+    background:var(--surface); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow);
+    padding:5px; display:none; flex-direction:column; gap:2px;
+  }
+  .menu.open { display:flex; }
+  .menu-item { text-align:left; padding:8px 10px; border-radius:7px; font-size:13.5px; color:var(--ink); }
+  .menu-item:hover { background:var(--accent-soft); color:var(--accent); }
   .foot-row { display:flex; gap:8px; margin-top:8px; }
   .foot-row .tbtn { flex:1; justify-content:center; text-align:center; }
 
@@ -290,8 +299,13 @@
       <button class="tbtn" id="collapse-all" title="展开/收起所有问题全文与全部步骤">全部展开</button>
       <label class="tbtn" id="ann-toggle-wrap" style="display:none"><input type="checkbox" id="ann-toggle" checked>Annotations</label>
       <label class="tbtn" id="follow-wrap" style="display:none"><input type="checkbox" id="follow" checked>Follow</label>
-      <button class="tbtn" id="export-html" title="Download self-contained HTML">HTML</button>
-      <button class="tbtn" id="export-pdf" title="Print / save as PDF">PDF</button>
+      <span class="menu-wrap">
+        <button class="tbtn" id="export-open" title="导出这份轨迹">导出 ▾</button>
+        <span class="menu" id="export-menu">
+          <button class="menu-item" id="export-html">HTML（自包含单文件）</button>
+          <button class="menu-item" id="export-pdf">PDF（打印）</button>
+        </span>
+      </span>
       <button class="tbtn primary" id="ask-open" title="Ask-AI notebook">Ask AI</button>
     </div>
 
@@ -592,7 +606,7 @@ function openDetail(turn, e, c) {
 }
 $('#d-close').addEventListener('click', closePanels);
 document.addEventListener('keydown', ev => {
-  if (ev.key === 'Escape') closePanels();
+  if (ev.key === 'Escape') { closePanels(); closeExport(); }
 });
 function renderTurns() {
   indexEvents();
@@ -1045,10 +1059,12 @@ function renderOverview() {
       return;
     }
     const { px: hx, py: hy } = pointerPos(ev);
-    if (hy > TOP + LANE_E + 6) {
-      // context lane
-      let near = null;
-      for (const pt of ctxPts) { if (pt.x <= hx) near = pt; else break; }
+    // Context readout only near the curve itself — claiming the whole lower
+    // band made the cursor feel grabby across dead space.
+    let near = null;
+    for (const pt of ctxPts) { if (pt.x <= hx) near = pt; else break; }
+    const onCurve = near && hy > TOP + LANE_E + 6 && Math.abs(hy - cy(near.v)) <= 9;
+    if (onCurve) {
       tip.textContent = '';
       tip.append(h('div', null, '上下文用量 (context window)'));
       if (near) tip.append(h('div','d', fmtTok(near.v) + ' tokens'
@@ -1349,8 +1365,14 @@ async function runAsk(item, aEl, btn) {
 
 
 /* ================= export ================= */
-$('#export-pdf').addEventListener('click', () => window.print());
+const exportMenu = $('#export-menu');
+const closeExport = () => exportMenu.classList.remove('open');
+$('#export-open').addEventListener('click', ev => { ev.stopPropagation(); exportMenu.classList.toggle('open'); });
+document.addEventListener('click', closeExport);
+exportMenu.addEventListener('click', ev => ev.stopPropagation());
+$('#export-pdf').addEventListener('click', () => { closeExport(); window.print(); });
 $('#export-html').addEventListener('click', () => {
+  closeExport();
   if (CFG.live) { location.href = 'export'; return; }
   const blob = new Blob(['<!doctype html>\n' + document.documentElement.outerHTML], { type:'text/html' });
   const a = document.createElement('a');
@@ -1407,7 +1429,8 @@ if (CFG.live) {
 
 window.addEventListener('beforeprint', () => document.querySelectorAll('.turn').forEach(t => t.classList.remove('collapsed')));
 renderAll();
-if (CFG.live && state.follow) pageScrollTo(document.body.scrollHeight - window.innerHeight);
+/* Follow governs events that arrive while you watch, not page load — a
+   refresh at the top must stay at the top. */
 })();
 </script>
 </body>
